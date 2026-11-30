@@ -314,6 +314,35 @@ def test_explicit_type_only_overrides_single_request():
     assert rd.explicit_types(
         "请用三维图表示梯度与方向导数,坐标轴不要标数字,不要画思维导图") == [
             "surface3d"]
+    # 旋转体/三重积分体积是三维对象;题面里的 y=... 只是母线,不能判成 2D 曲线。
+    assert rd.explicit_type(
+        "y=x^2（0≤x≤2）绕 x 轴旋转一周得到的旋转体。") == "geometry3d"
+    assert rd.explicit_type(
+        "求 y=x^2 与 x 轴围成的图形绕 x 轴旋转所得旋转体的体积") == "geometry3d"
+    # 用户明确说要二维图时,仍按用户说的来。
+    assert rd.explicit_type("用二维图画出旋转体的母线") == "geometry2d"
+
+
+def test_revolution_question_is_planned_as_3d(monkeypatch):
+    monkeypatch.setattr(rd.llm, "is_configured", lambda role="main", **k: True)
+    seen: dict[str, str] = {}
+
+    async def fake_stream(system, user, **kwargs):
+        seen["user"] = user
+        yield json.dumps({
+            "type": "geometry3d",
+            "shapes": [{"kind": "sphere", "x": 0, "y": 0, "z": 0,
+                        "r": 1, "label": "旋转体"}],
+            "annotations": [],
+        })
+
+    monkeypatch.setattr(rd.llm, "stream_chat", fake_stream)
+    result = asyncio.run(plan_diagram(
+        "y=x^2（0≤x≤2）绕 x 轴旋转一周得到的旋转体。",
+        "把母线绕 x 轴旋转,得到旋转体。", [], None, strict=False))
+    assert result is not None and result["type"] == "geometry3d"
+    assert "请求图解类型:geometry3d" in seen["user"]
+    assert "类型要求:硬性,必须一致" in seen["user"]
 
 
 def test_plan_diagram_retries_once_after_invalid_output(monkeypatch):
@@ -336,6 +365,82 @@ def test_plan_diagram_retries_once_after_invalid_output(monkeypatch):
         "Explain the steps", "First do this, then do that.", [], "flow", strict=True))
     assert calls["n"] == 2
     assert result is not None and result["type"] == "flow"
+
+
+def test_false_intersection_point_is_snapped_or_dropped():
+    """H3: 标成交点的点必须同时满足两条方程,否则吸附或丢弃。"""
+    raw = {
+        "type": "geometry3d",
+        "shapes": [
+            {"kind": "implicit_curve3d", "label": "交线",
+             "expr": "x^2+y^2-1", "expr2": "x^2+z^2-1",
+             "domain": [-1.5, 1.5, -1.5, 1.5, -1.5, 1.5], "resolution": 20},
+            {"kind": "point", "label": "交点 P", "x": 0, "y": 1, "z": 0},
+            {"kind": "point", "label": "交点 Q", "x": 5, "y": 5, "z": 5},
+        ],
+        "annotations": [
+            {"x": 1.3, "y": 1.2, "z": 0, "text": "交线是两条闭合空间曲线"},
+            {"x": 0, "y": 1, "z": 0, "text": "交点 R(0,1,0)"},
+        ],
+    }
+    diagram = rd.prepare_diagram(raw)
+    assert diagram is not None
+    points = {
+        shape["label"]: (shape["x"], shape["y"], shape["z"])
+        for shape in diagram["shapes"] if shape["kind"] == "point"
+    }
+    assert "交点 Q" not in points
+    x, y, z = points["交点 P"]
+    assert abs(x * x + y * y - 1) < 0.1
+    assert abs(x * x + z * z - 1) < 0.1
+    notes = [note["text"] for note in diagram["annotations"]]
+    assert any("交线是两条闭合空间曲线" in text for text in notes)
+    for note in diagram["annotations"]:
+        if "交点 R" in note["text"]:
+            assert abs(abs(note["z"]) - 1) < 0.1
+            break
+
+
+def test_plan_diagram_research_retries_twice(monkeypatch):
+    monkeypatch.setattr(rd.llm, "is_configured", lambda role="main", **k: True)
+    calls = {"n": 0}
+
+    async def fake_stream(system, user, **kwargs):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            yield '{"type":"flow","nodes":"bad"}'
+        else:
+            yield json.dumps({
+                "type": "flow",
+                "nodes": [{"id": "a", "label": "Step"}],
+                "edges": [],
+            })
+
+    monkeypatch.setattr(rd.llm, "stream_chat", fake_stream)
+    result = asyncio.run(plan_diagram(
+        "Explain the method", "First do this, then do that.", [],
+        None, mode="research"))
+    assert calls["n"] == 3
+    assert result is not None and result["type"] == "flow"
+
+
+def test_curve_sampling_is_adaptive_but_keeps_budget():
+    """弯的地方密、平的地方疏,总点数仍等于 samples。"""
+    diagram = rd.prepare_diagram({
+        "type": "plot2d",
+        "shapes": [{"kind": "curve", "expr": "x^3",
+                    "domain": [-1, 1], "samples": 400}],
+    })
+    assert diagram is not None
+    points = diagram["shapes"][0]["points"]
+    assert len(points) == 400
+
+    def median_gap(low: float, high: float) -> float:
+        xs = [point[0] for point in points if low <= point[0] <= high]
+        gaps = sorted(b - a for a, b in zip(xs, xs[1:]))
+        return gaps[len(gaps) // 2]
+
+    assert median_gap(-0.1, 0.1) > median_gap(0.9, 1.0)
 
 
 def test_surface_normal_is_not_forced_vertical():
@@ -1091,6 +1196,27 @@ def test_implicit_surface_sphere_is_meshed():
     for index in range(0, len(positions), 3):
         x, y, z = positions[index:index + 3]
         assert abs(x * x + y * y + z * z - 1) < 0.15
+
+
+def test_bad_mesh_counts_are_dropped():
+    positions = base64.b64encode(
+        struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0)).decode("ascii")
+    indices = base64.b64encode(struct.pack("<3H", 0, 1, 2)).decode("ascii")
+
+    def build(vertex_count: int, index_count: int):
+        return rd.validate_diagram({
+            "type": "geometry3d",
+            "shapes": [{
+                "kind": "implicit_surface", "label": "网格",
+                "positions_b64": positions, "indices_b64": indices,
+                "vertexCount": vertex_count, "indexCount": index_count,
+                "indexType": "u16", "encoding": "f32le/u16le",
+            }],
+        })
+
+    assert build(4, 3) is None       # 计数与负载不符
+    assert build(3, 4) is None       # 索引数不是 3 的倍数
+    assert build(3, 3) is not None
 
 
 def test_implicit_surface_high_resolution_covers_full_sphere():
@@ -2397,6 +2523,82 @@ def test_geogebra_validator_whitelist():
     assert rd.validate_geogebra({
         "type": "geogebra2d", "commands": ["l: y=x"],
     }) is not None
+
+
+def test_geogebra_rejects_degenerate_semantics():
+    assert rd.validate_geogebra({
+        "type": "geogebra2d",
+        "commands": ["A=(1,1)", "s=Segment(A,A)"],
+    }) is None
+    assert rd.validate_geogebra({
+        "type": "geogebra2d",
+        "commands": ["O=(0,0)", "c:Circle(O,0)"],
+    }) is None
+    assert rd.validate_geogebra({
+        "type": "geogebra2d",
+        "commands": ["O=(0,0)", "c:Circle(O,2)"],
+    }) is not None
+
+
+def test_nested_geogebra_commands_expand_to_named_intermediates():
+    diagram = rd.validate_geogebra({
+        "type": "geogebra2d",
+        "commands": [
+            "A=(0,0)", "B=(1,1)", "l=Line(A,B)",
+            "i=Intersect(PerpendicularBisector(A,B),l)",
+        ],
+    })
+    assert diagram is not None
+    commands = diagram["commands"]
+    assert "mg_1=PerpendicularBisector(A,B)" in commands
+    assert "i=Intersect(mg_1,l)" in commands
+    # 中间对象只应出现一次;展开后总数仍在预算内。
+    assert sum("PerpendicularBisector" in item for item in commands) == 1
+    assert len(commands) == 5
+
+
+def test_nested_expansion_avoids_existing_labels():
+    diagram = rd.validate_geogebra({
+        "type": "geogebra2d",
+        "commands": [
+            "mg_1=(9,9)", "A=(0,0)", "B=(1,1)", "l=Line(A,B)",
+            "i=Intersect(PerpendicularBisector(A,B),l)",
+        ],
+    })
+    assert diagram is not None
+    assert any(item.startswith("mg_2=PerpendicularBisector")
+               for item in diagram["commands"])
+
+
+# 浏览器实测(round4 `--check ggb` 35/35)过的真实命令表。
+# 新增命令必须先在 Applet 里验证,再同时更新这里与后端白名单/前端兜底表。
+_REAL_GEO_COMMANDS = {
+    "Point", "Segment", "Line", "Ray", "Vector", "Circle", "Ellipse",
+    "Polygon", "Curve", "Function", "Tangent", "Intersect", "Derivative",
+    "Integral", "Root", "Extremum", "Solve", "NSolve", "Angle", "Distance",
+    "Midpoint", "Normal", "PerpendicularLine", "PerpendicularBisector",
+    "PerpendicularVector", "ParallelLine", "ParallelVector",
+    "Surface", "Plane", "Sphere", "Cube", "Cylinder", "Cone", "Prism",
+    "Pyramid", "Tetrahedron", "Octahedron", "Icosahedron", "Dodecahedron",
+}
+
+
+def test_geogebra_whitelist_matches_real_command_table():
+    real = {name.lower() for name in _REAL_GEO_COMMANDS}
+    # 白名单只允许真实命令名 + 输入别名(它们不会被原样输出)。
+    aliases = {"perpendicular", "parallel", "intersection"}
+    assert rd._GEO_COMMANDS_2D <= real | aliases
+    assert rd._GEO_COMMANDS_3D <= real | aliases
+    for value in rd._GEO_ALIASES.values():
+        assert value in _REAL_GEO_COMMANDS
+    assert not ({"Perpendicular", "Parallel", "ParallelLine"}
+                & set(rd._GEO_ALIASES.values()))
+    for value in rd._GEO_CANONICAL.values():
+        assert value in _REAL_GEO_COMMANDS
+    assert rd._geo_apply_aliases("midpoint(A,B)") == "Midpoint(A,B)"
+    assert rd._geo_apply_aliases("perpendicular(A,l)") == \
+        "PerpendicularLine(A,l)"
+    assert rd._geo_apply_aliases("parallel(A,l)") == "Line(A,l)"
 
 
 def test_plan_geogebra_defers_3d_to_legacy(monkeypatch):

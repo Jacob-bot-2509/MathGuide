@@ -20,6 +20,7 @@ from starlette.testclient import TestClient
 import chat
 import chat_sse
 import rag
+import research_diagrams as rd
 import store
 import usage
 
@@ -133,6 +134,40 @@ def test_usage_recorded_once_per_stream(client):
     assert entry["reply_len"] > 0, "回复字数应大于 0"
     assert entry["workspace"] == "learn"
     assert entry["role"] in {"main", "backup", "deep", "long"}
+
+
+def test_diagram_event_reaches_sse_and_marker_is_stripped(client, monkeypatch):
+    """真实 /api/chat/stream:模型标记 → 规划 → SSE diagram 帧;正文不留标记。"""
+    monkeypatch.setattr(rag.llm, "is_configured", lambda *a, **k: True)
+    monkeypatch.setattr(rag.llm, "pick", lambda role: role)
+    monkeypatch.setattr(rag, "is_math_question", lambda *a, **k: False)
+
+    async def fake_stream(system, user, **kwargs):
+        yield "如图所示,切线斜率是导数。"
+        yield "[[MG_DIAGRAM:geometry2d]]"
+        yield "继续讲下一步。"
+
+    async def fake_plan(*args, **kwargs):
+        return {
+            "schemaVersion": 1, "type": "geometry2d",
+            "nodes": [], "edges": [],
+            "shapes": [{"kind": "point", "x": 0, "y": 0, "label": "P"}],
+            "annotations": [],
+        }
+
+    monkeypatch.setattr(rag.llm, "stream_chat", fake_stream)
+    monkeypatch.setattr(rd, "plan_diagram_auto", fake_plan)
+    res = client.post(
+        "/api/chat/stream",
+        json={"prompt": "请画图解释这个几何关系"},
+        headers=_auth(),
+    )
+    assert res.status_code == 200
+    body = res.text
+    assert '"mg_event": "diagram"' in body
+    assert "[[MG_DIAGRAM:" not in body
+    assert "切线斜率是导数" in body
+    assert "继续讲下一步" in body
 
 
 def test_usage_not_recorded_when_unauthorized(client):

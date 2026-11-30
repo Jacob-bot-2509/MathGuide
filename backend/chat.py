@@ -598,6 +598,10 @@ async def _gen_llm(prompt: str, cmd: str | None, chunks: list[tuple[rag.Chunk, f
                 "⑥ 寒暄、系统介绍、功能列表、简单事实、短答案不标记;"
                 "标记独占一行,不要解释标记;"
                 "⑦ 不要向用户解释图解类型、权重、评分或选型依据,直接画图并讲内容。"
+                "⑧ 画圆时说明半径(圆用 r,椭圆用 rx/ry,不要混用);切线要指明切点;"
+                "不可导点、间断点、竖直渐近线不配切线;分段/绝对值函数的分支线必须与图像严格重合,"
+                "不确定就只画整条曲线,不画分支线。"
+                "⑨ 旋转体、三重积分体积、空间区域一律用三维图;不要把母线画成二维曲线就当旋转体。"
                 if zh else
                 "\n\n[Diagram - draw while teaching] When a step needs a picture "
                 "to be understood, insert a hidden marker on its own line after "
@@ -622,7 +626,14 @@ async def _gen_llm(prompt: str, cmd: str | None, chunks: list[tuple[rag.Chunk, f
                 "lists, simple facts, or short answers; the marker must be on its "
                 "own line; (7) never explain the diagram "
                 "type, weights, scores or selection rationale to the user; just "
-                "draw the figure and teach the content."
+                "draw the figure and teach the content. (8) for a circle give its "
+                "radius (circle uses r, an ellipse uses rx/ry — do not mix them); "
+                "name the tangent point; never draw a tangent at a cusp, a jump or "
+                "a vertical asymptote; for piecewise/absolute-value functions keep "
+                "every branch line exactly on the graph, and when unsure draw only "
+                "the whole curve. (9) draw solids of revolution, triple-integral "
+                "volumes and spatial regions in 3D; never pass off a 2D meridian "
+                "curve as the solid."
             )
         markers = research_diagrams.MarkerStream(
             diagram_request_id or secrets.token_hex(8)) if diagram_mode else None

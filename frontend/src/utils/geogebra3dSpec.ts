@@ -283,6 +283,39 @@ export function diagramFromGeoGebra3DXml(xml: string): DiagramSpec | null {
       })
       continue
     }
+    if (type === 'quadriclimited') {
+      // Cylinder(A,B,r) / Cone(A,B,r):quadriclimited 元素本身**不带几何**
+      // (只有 eigenvectors),但 <command> 里有两点 + 半径字面量 —— 与 sphere 分支同一套路。
+      const name = command?.name || ''
+      if (name !== 'cylinder' && name !== 'cone') continue
+      const points = (command?.inputs || []).map(resolve).filter(
+        (item): item is [number, number, number] => item !== null,
+      )
+      const radius = Number(command?.inputs?.[2] ?? 0)
+      if (points.length < 2 || !Number.isFinite(radius) || radius <= 0) continue
+      const [first, second] = points
+      const delta: [number, number, number] = [
+        second[0] - first[0], second[1] - first[1], second[2] - first[2],
+      ]
+      const height = Math.hypot(delta[0], delta[1], delta[2])
+      if (!Number.isFinite(height) || height <= 1e-9) continue
+      // 轴一律从底面指向顶点:three.js 的圆柱/圆锥轴是 +Y、顶点在 +Y 端。
+      // 实测(平面切圆锥读 A2=-r²):Cone(A,B,r) 的顶点是 **A**,底面圆心是 B。
+      const sign = name === 'cone' ? -1 : 1
+      const unit = (value: number): number => value || 0  // 顺手把 -0 归一成 0
+      const axis: [number, number, number] = [
+        unit((delta[0] / height) * sign), unit((delta[1] / height) * sign),
+        unit((delta[2] / height) * sign),
+      ]
+      shapes.push({
+        kind: name === 'cone' ? 'cone' : 'cylinder',
+        x: (first[0] + second[0]) / 2,
+        y: (first[1] + second[1]) / 2,
+        z: (first[2] + second[2]) / 2,
+        r: radius, height, axis,
+      })
+      continue
+    }
     if (type === 'polygon3d' || type === 'triangle' || type === 'quadrilateral') {
       const points = (command?.inputs || []).map(resolve).filter(
         (item): item is [number, number, number] => item !== null,

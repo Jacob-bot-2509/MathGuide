@@ -226,7 +226,7 @@ python tools/smoke_deploy.py --base-url http://127.0.0.1:8000 --invite <码>
 cd backend
 python tools/proxy_check.py --base-url https://mg.example.com --phone <账号> --password <密码> \
     --webhook <MG_DIAGRAM_ALERT_WEBHOOK>      # 证书/HTTPS/cookie 属性/HSTS/麦克风策略/webhook
-python tools/check_llm.py --failover          # 四个角色各打一句;再打坏主用看备胎是否接管
+python tools/check_llm.py --failover          # 所有已配角色各打一句;再打坏主用看备胎/第三家接管
 python tools/load_probe.py --long-doc 100     # ≈60 页样张的真实渲染耗时(2.3)
 python tools/load_probe.py --export 2 --pid $(pgrep -f 'uvicorn main:app')   # 并发导出 + RSS 峰值
 python tools/db_backup.py --drill             # 备份后立刻恢复一份副本,证明这份备份能恢复

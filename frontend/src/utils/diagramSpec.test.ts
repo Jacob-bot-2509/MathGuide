@@ -12,6 +12,8 @@ import {
   appendDiagram,
   buildPaperDiagram,
   filterCollapsed,
+  MAX_POINTS,
+  MAX_TOTAL_POINTS,
   parseDiagramEvent,
   parseDiagramSpec,
   splitMessageBlocks,
@@ -146,10 +148,13 @@ describe('parseDiagramSpec:形状白名单', () => {
     expect(shapesOf([{ x: 1, y: 2 }, null, 'point'])).toBeNull()
   })
 
-  it('坐标超出 ±1e4 或非有限的字段被忽略(不是置 0)', () => {
+  it('坐标超出 ±1e6 或非有限的字段被忽略(不是置 0)', () => {
     // 用不受“必须可渲染”约束的 kind,单看字段清洗结果
     const spec = shapesOf([{ kind: 'note', x: 1e9, y: 2 }])!
     expect(spec.shapes[0]).toEqual({ kind: 'note', y: 2 })
+    // 1e5 在旧阈值(1e4)下会被丢掉,大尺度图会缺块;现在必须保留
+    const big = shapesOf([{ kind: 'note', x: 1e5, y: 2 }])!
+    expect(big.shapes[0]).toEqual({ kind: 'note', x: 1e5, y: 2 })
   })
 
   it('circle 丢了 x 就不可渲染,整图判非法', () => {
@@ -506,10 +511,14 @@ describe('appendDiagram:追加与资源上限', () => {
     expect(appendDiagram(two, make('d3', 2))).toHaveLength(2)
   })
 
-  it('两张图总点数超过 8000 时拒绝第二张(防止一次回答画出上万点)', () => {
-    const first = make('d1', 5000)
-    expect(appendDiagram([first], make('d2', 4000))).toHaveLength(1)
-    expect(appendDiagram([first], make('d2', 3000))).toHaveLength(2)
+  it('两张图总点数超过预算时拒绝第二张', () => {
+    // 单形状点数上限由 MAX_POINTS 管;两张图合计由 MAX_TOTAL_POINTS 管。
+    const full = make('d1', MAX_POINTS)
+    expect(appendDiagram([full], make('d2', MAX_POINTS))).toHaveLength(2)
+    // make() 直接造 spec(不过 parse),所以能构造出超过单图上限的极端输入
+    const heavy = make('d1', MAX_TOTAL_POINTS - 1000)
+    expect(appendDiagram([heavy], make('d2', 2000))).toHaveLength(1)
+    expect(appendDiagram([heavy], make('d2', 500))).toHaveLength(2)
   })
 
   it('existing 为 undefined 时按空数组处理', () => {

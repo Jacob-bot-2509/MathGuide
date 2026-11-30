@@ -110,6 +110,10 @@ def _matrix(value: object, size: int) -> list[list[float]] | None:
 
 
 def _complex(value: object) -> complex | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        # 模型常把实元素直接写成 0/1,只把虚部写成 [实部,虚部]。
+        real = _num(value)
+        return complex(real, 0.0) if real is not None else None
     if not isinstance(value, (list, tuple)) or len(value) != 2:
         return None
     real, imag = _num(value[0]), _num(value[1])
@@ -400,14 +404,19 @@ def _quadratic_shapes(matrix: list[list[float]], level: float,
     if any(abs(matrix[i][j] - matrix[j][i]) > 1e-7
            for i in range(ambient) for j in range(ambient)):
         return []
-    pairs = _eigen_symmetric(matrix)
-    values = [value for value, _vector in pairs]
+    if abs(level) <= TOL:
+        return []
+    pairs = sorted(
+        ((value / level, vector) for value, vector in _eigen_symmetric(matrix)),
+        key=lambda item: item[0],
+        reverse=True,
+    )
+    scaled_values = [value for value, _vector in pairs]
     vectors = [vector for _value, vector in pairs]
-    positive = sum(1 for value in values if value > 1e-7)
-    negative = sum(1 for value in values if value < -1e-7)
+    positive = sum(1 for value in scaled_values if value > 1e-7)
+    negative = sum(1 for value in scaled_values if value < -1e-7)
     zero = ambient - positive - negative
-    lvl = abs(level)
-    if zero:
+    if zero or positive == 0:
         return []
 
     def rotate(local: list[float]) -> list[float]:
@@ -420,38 +429,34 @@ def _quadratic_shapes(matrix: list[list[float]], level: float,
     if ambient == 2:
         shapes: list[dict] = []
         if positive == 2:
-            a = math.sqrt(lvl / max(values[0], TOL))
-            b = math.sqrt(lvl / max(values[1], TOL))
-            points = [rotate([a * math.cos(t), b * math.sin(t)])
-                      for t in (2 * math.pi * i / 120 for i in range(121))]
-            shapes.append({"kind": "curve", "points": points,
-                           "label": f"xᵀAx = {level:g}"})
-        elif negative == 2:
-            a = math.sqrt(lvl / max(-values[0], TOL))
-            b = math.sqrt(lvl / max(-values[1], TOL))
+            a = math.sqrt(1.0 / max(scaled_values[0], TOL))
+            b = math.sqrt(1.0 / max(scaled_values[1], TOL))
             points = [rotate([a * math.cos(t), b * math.sin(t)])
                       for t in (2 * math.pi * i / 120 for i in range(121))]
             shapes.append({"kind": "curve", "points": points,
                            "label": f"xᵀAx = {level:g}"})
         elif positive == 1 and negative == 1:
-            a = math.sqrt(lvl / max(values[0], TOL))
-            b = math.sqrt(lvl / max(-values[1], TOL))
+            a = math.sqrt(1.0 / max(scaled_values[0], TOL))
+            b = math.sqrt(1.0 / max(-scaled_values[1], TOL))
             for sign in (1, -1):
                 points = [
                     rotate([sign * a * math.cosh(t), b * math.sinh(t)])
                     for t in (-2 + 4 * i / 100 for i in range(101))
                 ]
-                shapes.append({"kind": "curve", "points": points})
+                shapes.append({
+                    "kind": "curve", "points": points,
+                    **({"label": f"xᵀAx = {level:g}"} if sign == 1 else {}),
+                })
         return shapes
 
     if ambient != 3:
         return []
     rows, cols = 31, 31
-    points: list[list[float]] = []
     if positive == 3:
-        a = math.sqrt(lvl / max(values[0], TOL))
-        b = math.sqrt(lvl / max(values[1], TOL))
-        c = math.sqrt(lvl / max(values[2], TOL))
+        points: list[list[float]] = []
+        a = math.sqrt(1.0 / max(scaled_values[0], TOL))
+        b = math.sqrt(1.0 / max(scaled_values[1], TOL))
+        c = math.sqrt(1.0 / max(scaled_values[2], TOL))
         for row in range(rows):
             u = -math.pi / 2 + math.pi * row / (rows - 1)
             for col in range(cols):
@@ -461,23 +466,16 @@ def _quadratic_shapes(matrix: list[list[float]], level: float,
                     b * math.cos(u) * math.sin(v),
                     c * math.sin(u),
                 ]))
-    elif negative == 3:
-        a = math.sqrt(lvl / max(-values[0], TOL))
-        b = math.sqrt(lvl / max(-values[1], TOL))
-        c = math.sqrt(lvl / max(-values[2], TOL))
-        for row in range(rows):
-            u = -math.pi / 2 + math.pi * row / (rows - 1)
-            for col in range(cols):
-                v = 2 * math.pi * col / (cols - 1)
-                points.append(rotate([
-                    a * math.cos(u) * math.cos(v),
-                    b * math.cos(u) * math.sin(v),
-                    c * math.sin(u),
-                ]))
-    elif positive == 2 and negative == 1:
-        a = math.sqrt(lvl / max(values[0], TOL))
-        b = math.sqrt(lvl / max(values[1], TOL))
-        c = math.sqrt(lvl / max(-values[2], TOL))
+        return [{
+            "kind": "surface", "points": points,
+            "rows": rows, "cols": cols,
+            "label": f"xᵀAx = {level:g}",
+        }]
+    if positive == 2 and negative == 1:
+        points = []
+        a = math.sqrt(1.0 / max(scaled_values[0], TOL))
+        b = math.sqrt(1.0 / max(scaled_values[1], TOL))
+        c = math.sqrt(1.0 / max(-scaled_values[2], TOL))
         for row in range(rows):
             u = -1.2 + 2.4 * row / (rows - 1)
             for col in range(cols):
@@ -487,26 +485,36 @@ def _quadratic_shapes(matrix: list[list[float]], level: float,
                     b * math.cosh(u) * math.sin(v),
                     c * math.sinh(u),
                 ]))
-    elif positive == 1 and negative == 2:
-        a = math.sqrt(lvl / max(values[0], TOL))
-        b = math.sqrt(lvl / max(-values[1], TOL))
-        c = math.sqrt(lvl / max(-values[2], TOL))
-        for row in range(rows):
-            u = -1.2 + 2.4 * row / (rows - 1)
-            for col in range(cols):
-                v = 2 * math.pi * col / (cols - 1)
-                points.append(rotate([
-                    a * math.cosh(u),
-                    b * math.sinh(u) * math.cos(v),
-                    c * math.sinh(u) * math.sin(v),
-                ]))
-    if not points:
-        return []
-    return [{
-        "kind": "surface", "points": points,
-        "rows": rows, "cols": cols,
-        "label": f"xᵀAx = {level:g}",
-    }]
+        return [{
+            "kind": "surface", "points": points,
+            "rows": rows, "cols": cols,
+            "label": f"xᵀAx = {level:g}",
+        }]
+    if positive == 1 and negative == 2:
+        a = math.sqrt(1.0 / max(scaled_values[0], TOL))
+        b = math.sqrt(1.0 / max(-scaled_values[1], TOL))
+        c = math.sqrt(1.0 / max(-scaled_values[2], TOL))
+        sheets: list[dict] = []
+        for sign in (1, -1):
+            sheet_points: list[list[float]] = []
+            for row in range(rows):
+                u = 1.2 * row / (rows - 1)
+                for col in range(cols):
+                    v = 2 * math.pi * col / (cols - 1)
+                    sheet_points.append(rotate([
+                        sign * a * math.cosh(u),
+                        b * math.sinh(u) * math.cos(v),
+                        c * math.sinh(u) * math.sin(v),
+                    ]))
+            sheet: dict = {
+                "kind": "surface", "points": sheet_points,
+                "rows": rows, "cols": cols,
+            }
+            if sign == 1:
+                sheet["label"] = f"xᵀAx = {level:g}"
+            sheets.append(sheet)
+        return sheets
+    return []
 
 
 def _signature(matrix: list[list[float]]) -> tuple[int, int, int]:
@@ -790,8 +798,10 @@ def sanitize_linear(raw: object) -> dict | None:
                 "kind": "r4_to_3d",
                 "note": "C² → R⁴ → R³ 投影,虚线方向仅示意",
             }
-        result["matrix"] = matrix
-        result["vector"] = vector
+        result["matrix"] = [
+            [[value.real, value.imag] for value in row] for row in matrix
+        ]
+        result["vector"] = [[value.real, value.imag] for value in vector]
     elif visual == "symplectic":
         size = ambient
         matrix = _matrix(raw.get("matrix"), size)
@@ -1114,10 +1124,14 @@ def _build_quadratic(linear: dict) -> tuple[str, list[dict], list[dict]] | None:
     matrix = linear["matrix"]
     level = linear.get("level", 1.0)
     positive, negative, zero = _signature(matrix)
-    # 负定二次型在正 level 下是空集;要画非空水平集必须取负 level。
-    # 标签与曲面用同一个 level,不能画出 -1 的椭球却标成 =1。
+    if abs(level) <= TOL:
+        level = -1.0 if (positive == 0 and negative > 0) else 1.0
+    # 负定二次型在正 level 下是空集,正定二次型在负 level 下是空集;
+    # 统一翻转到非空水平集,标签与曲面共用同一个 level。
     if positive == 0 and negative > 0:
         level = -abs(level)
+    elif negative == 0 and positive > 0:
+        level = abs(level)
     shapes = _quadratic_shapes(matrix, level, ambient)
     if not shapes:
         return None
@@ -1188,11 +1202,8 @@ def _build_inner_product(linear: dict) -> tuple[str, list[dict], list[dict]] | N
         subspace = linear["subspace"]
         offset = subspace["offset"]
         basis = subspace["basis"]
-        transpose = [
-            [basis[j][axis] for j in range(len(basis))]
-            for axis in range(ambient)
-        ]
-        complement = _nullspace(transpose)
+        # 正交补 = {v : v 与 S 的每个基向量正交},即 B 的零空间(行=基向量)。
+        complement = _nullspace(basis)
         shapes.extend(_subspace_through(offset, basis, "S", ambient))
         shapes.extend(_subspace_through(origin, complement, "S⊥", ambient))
         notes.append(_annotation(
@@ -1247,8 +1258,9 @@ def _angle_text(angle: float) -> str:
 
 def _build_unitary(linear: dict) -> tuple[str, list[dict], list[dict]]:
     ambient = linear["ambient"]
-    matrix = linear["matrix"]
-    vector = linear["vector"]
+    matrix = [[complex(real, imag) for real, imag in row]
+              for row in linear["matrix"]]
+    vector = [complex(real, imag) for real, imag in linear["vector"]]
     image = _cmatvec(matrix, vector)
     projection = linear.get("projection", {})
     kind = projection.get("kind", "complex_to_real")
@@ -1688,7 +1700,14 @@ def _unitary_spectrum_from_question(question: str) -> dict | None:
     if not re.search(r"酉|unitary", question or "", re.IGNORECASE):
         return None
     matrix = _question_matrix(question)
-    if matrix is None or not _is_unitary(matrix):
+    synthesized = matrix is None
+    if synthesized:
+        # 题目没给矩阵(例如"2×2 酉矩阵的几何意义"):用 90° 旋转作规范示例。
+        # 它是真实酉矩阵,谱是 ±i,恰好把"保范 + 谱落在单位圆上"讲清楚;
+        # 没有这一步,纯概念题在模型两次空输出后就只能"无图"。
+        matrix = [[complex(0.0, 0.0), complex(-1.0, 0.0)],
+                  [complex(1.0, 0.0), complex(0.0, 0.0)]]
+    if not _is_unitary(matrix):
         return None
     first, second = _eigenvalues_2x2(matrix)
     circle = [
@@ -1710,10 +1729,14 @@ def _unitary_spectrum_from_question(question: str) -> dict | None:
         ))
     notes.append(_annotation([0.0, -1.22], "C² 保范:单位圆→单位圆"))
     notes.append(_annotation([0.0, -1.46], "2×2 U;单平面只画谱"))
+    if synthesized:
+        notes.append(_annotation(
+            [0.0, -1.70], "题面未给矩阵,此处以 90° 旋转 [[0,-1],[1,0]] 为例"))
     return {
         "schemaVersion": 1,
         "type": "plot2d",
-        "title": "2×2 酉矩阵:保范与谱",
+        "title": ("2×2 酉矩阵:保范与谱(示例:90° 旋转)" if synthesized
+                  else "2×2 酉矩阵:保范与谱"),
         "nodes": [], "edges": [],
         "shapes": shapes, "annotations": notes,
     }
@@ -1755,6 +1778,9 @@ schema:
 9. unitary 用 domain=complex;1×1 复矩阵才用 ambient=1,2×2 复矩阵必须用
    ambient=2;复数矩阵元素写 [实部,虚部];ambient=2 时必须给 projection
    r4_to_3d 或 r4_to_2d 和 note。不要把 2×2 矩阵硬塞成 1×1。
+   2×2 复矩阵写成 2 行、每行 2 个二元组,例如
+   [[[0,0],[-1,0]],[[1,0],[0,0]]];题目没给矩阵时用这个旋转矩阵作示例。
+   不要写成 [[0,1,1,0],[1,0,0,1]] 这类拍平的行。
 10. symplectic 用 domain=real,ambient=2 或 4;矩阵必须满足 MᵀJM=J;
     ambient=4 时必须给 projection r4_to_3d 或 r4_to_2d 和 note。
 11. affine: transform 给 matrix + translation;subspace 给 subspace。
@@ -1783,24 +1809,42 @@ async def plan_linear(question: str, before: str, role: str = "main") -> dict | 
         f"用户问题:{_text(question, 900)}\n"
         f"当前讲解:{_text(latest, 1200)}"
     )
-    parts: list[str] = []
-    try:
-        async for delta in llm.stream_chat(
-                _LINEAR_SYSTEM, context, role=role, fallback=True,
-                max_tokens=900, thinking=False):
-            parts.append(delta)
-            if sum(len(part) for part in parts) >= 5000:
-                break
-    except Exception:  # noqa: BLE001
-        return _unitary_spectrum_from_question(question)
-    raw = _load_json("".join(parts))
-    if raw is None:
-        return _unitary_spectrum_from_question(question)
-    if not raw.get("type"):
-        raw["type"] = "geometry3d" if raw.get("ambient") == 3 else "geometry2d"
-    built = build_linear_diagram({"type": raw.get("type"),
-                                  "title": raw.get("title"),
-                                  "linear": raw})
+
+    async def _attempt(repair_note: str = "") -> dict | None:
+        parts: list[str] = []
+        try:
+            async for delta in llm.stream_chat(
+                    _LINEAR_SYSTEM + repair_note, context, role=role,
+                    fallback=True, max_tokens=900, thinking=False):
+                parts.append(delta)
+                if sum(len(part) for part in parts) >= 5000:
+                    break
+        except Exception:  # noqa: BLE001
+            return None
+        raw = _load_json("".join(parts))
+        if raw is None:
+            return None
+        if not raw.get("type"):
+            raw["type"] = (
+                "geometry3d" if raw.get("ambient") == 3 else "geometry2d")
+        return build_linear_diagram({"type": raw.get("type"),
+                                     "title": raw.get("title"),
+                                     "linear": raw})
+
+    built = await _attempt()
+    if built is None:
+        # 与 plan_diagram 一致:一次非法 JSON/不合定义的矩阵值得重试,
+        # 否则酉矩阵这类语义路径会随机“没有图”。
+        built = await _attempt(
+            "\n\n上一次输出不是合法 JSON 或矩阵不满足定义。请重新只输出一个"
+            "合法 JSON 对象:字段齐全、矩阵元素写 [实部,虚部]、满足酉/辛条件,"
+            "不要 Markdown 代码块。")
+    if built is None:
+        # 线性路径没有科研那种第三次机会;空图对酉矩阵/子空间题太伤,再给一次。
+        built = await _attempt(
+            "\n\n上一次仍没有产出可校验的语义计划。请只输出一个合法 JSON 对象;"
+            "2×2 复矩阵写成 2 行、每行 2 个 [实部,虚部] 二元组;"
+            "不要解释、不要 Markdown。")
     # 2×2 酉矩阵问“复平面/单位圆/特征值”时,C² 的四维投影会绕开用户要看的谱;
     # 用题面矩阵确定性地画单位圆上的 λ,不依赖模型摆标签。
     if re.search(r"复平面|单位圆|特征值|谱", question or ""):

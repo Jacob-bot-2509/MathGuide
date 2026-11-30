@@ -4,9 +4,12 @@
 """
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 
 import db
+import diagram_metrics
 
 
 def _connect() -> "object":
@@ -77,3 +80,45 @@ def weak_points(limit: int = 10) -> list[dict]:
 
 def db_path() -> Path:
     return db.DB_PATH
+
+
+def diagram_health(events_path: str | Path | None = None,
+                   gate_path: str | Path | None = None) -> dict:
+    """图解链路健康:JSONL 指标聚合 + 最新门禁摘要。
+
+    路径都从参数或环境变量取;文件不存在时返回零值,看板不因缺文件报错。
+    """
+    metrics_path = (events_path if events_path is not None
+                    else os.getenv("MG_DIAGRAM_METRICS_FILE", "").strip() or None)
+    gate_file = (gate_path if gate_path is not None
+                 else os.getenv("MG_DIAGRAM_GATE_JSON", "").strip() or None)
+    events = diagram_metrics.read_events(metrics_path)
+    plans = [event for event in events if event.get("kind") == "plan"]
+    ok_durations = [int(event.get("duration_ms") or 0)
+                    for event in plans if event.get("ok")]
+    gate = None
+    if gate_file:
+        try:
+            payload = json.loads(Path(gate_file).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            payload = None
+        if isinstance(payload, dict):
+            gate = {
+                "generated": str(payload.get("generated") or ""),
+                "hardTotal": int(payload.get("hard_total") or 0),
+                "failures": len(payload.get("failures") or []),
+                "regressions": len(payload.get("regressions") or []),
+                "flakes": len(payload.get("flakes") or []),
+                "cases": len(payload.get("cases") or {}),
+            }
+    return {
+        "events": len(events),
+        "plans": len(plans),
+        "planFailures": sum(1 for event in plans if not event.get("ok")),
+        "fallbacks": sum(1 for event in events
+                         if "fallback" in str(event.get("reason") or "")),
+        "avgPlanMs": (round(sum(ok_durations) / len(ok_durations), 1)
+                      if ok_durations else 0),
+        "points": sum(int(event.get("points") or 0) for event in events),
+        "gate": gate,
+    }

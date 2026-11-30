@@ -19,15 +19,18 @@ def test_data_plot_downsamples_within_shape_budget():
 
 
 def test_unrenderable_x_is_not_replaced_with_row_number():
+    # 不可渲染的 x 不能被悄悄换成年序号;阈值锚到常量,以后调阈值测试不会烂。
     assert rd.build_data_plot("t", "X", "Y", {
-        "points": [{"x": 20000, "row": 0, "actual": 2}],
+        "points": [{"x": rd._MAX_COORD * 2, "row": 0, "actual": 2}],
     }) is None
 
 
 def test_invalid_curve_is_not_bridged():
     result = rd.build_data_plot("t", "X", "Y", {
         "points": [{"x": 0, "actual": 1}, {"x": 2, "actual": 3}],
-        "fitCurve": [{"x": 0, "y": 1}, {"x": 1, "y": 20000}, {"x": 2, "y": 3}],
+        # 拟合线中间点不可渲染时整条作废,不能跨过坏点连成直线
+        "fitCurve": [{"x": 0, "y": 1}, {"x": 1, "y": rd._MAX_COORD * 2},
+                     {"x": 2, "y": 3}],
     })
     assert result is not None
     assert not any(s["kind"] == "curve" for s in result["shapes"])

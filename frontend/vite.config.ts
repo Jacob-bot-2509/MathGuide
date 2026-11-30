@@ -24,6 +24,8 @@ export default defineConfig({
     preserveSymlinks: true,
   },
   server: {
+    // Tailscale Serve 会把 Host 改写成 *.ts.net;开发期显式放行。
+    allowedHosts: ['.ts.net'],
     // 仅本机访问(未设置 host → 默认 localhost,不对外网卡监听);
     // 开 HTTPS 时监听所有网卡,供 iPad 通过局域网访问。
     host: https ? '0.0.0.0' : undefined,

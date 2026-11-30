@@ -6,6 +6,7 @@
 
 import type { DiagramSpec } from '@/utils/diagramSpec'
 import { diagramFromGeoGebraXml } from '@/utils/geogebraSpec'
+import { sanitizeGeoGebraCommands } from './geogebraWhitelist'
 
 interface GgbApi {
   evalCommand(command: string): boolean
@@ -29,8 +30,7 @@ declare global {
   }
 }
 
-const SCRIPT_URL = (import.meta.env.VITE_GEOGEBRA_BASE as string | undefined)
-  || 'https://www.geogebra.org/apps/deployggb.js'
+const DEFAULT_SCRIPT_URL = 'https://www.geogebra.org/apps/deployggb.js'
 const HOST_ID = 'mg-ggb-kernel-host'
 const SCRIPT_TIMEOUT = 20000
 const APPLET_TIMEOUT = 25000
@@ -39,12 +39,18 @@ function ggbCtor(): GgbAppletCtor | null {
   return (window as unknown as { GGBApplet?: GgbAppletCtor }).GGBApplet || null
 }
 
+function scriptUrl(): string {
+  return (window as unknown as { __MG_GGB_URL?: string }).__MG_GGB_URL
+    || (import.meta.env.VITE_GEOGEBRA_BASE as string | undefined)
+    || DEFAULT_SCRIPT_URL
+}
+
 function loadScript(): Promise<void> {
   if (ggbCtor()) return Promise.resolve()
   if (window.__mgGgbLoader) return window.__mgGgbLoader
   window.__mgGgbLoader = new Promise((resolve, reject) => {
     const script = document.createElement('script')
-    script.src = SCRIPT_URL
+    script.src = scriptUrl()
     script.async = true
     const timer = window.setTimeout(() => {
       reject(new Error('geogebra script timeout'))
@@ -143,11 +149,12 @@ function resetConstruction(api: GgbApi): void {
 }
 
 async function runConversion(commands: string[]): Promise<DiagramSpec | null> {
-  if (!commands.length) return null
+  const safe = sanitizeGeoGebraCommands(commands, '2d')
+  if (!safe.length) return null
   const api = await ensureKernel()
   resetConstruction(api)
   let ok = 0
-  for (const command of commands) {
+  for (const command of safe) {
     try {
       if (api.evalCommand(command)) ok += 1
     } catch {
@@ -173,6 +180,24 @@ async function attemptConversion(commands: string[]): Promise<DiagramSpec | null
   } catch {
     return null
   }
+}
+
+/** 评测/诊断用:返回同一批命令构造后的原始 XML(只读,不改产品路径)。 */
+export async function geoGebraXmlFor(commands: string[]): Promise<string> {
+  const task = queue.then(async () => {
+    const api = await ensureKernel()
+    resetConstruction(api)
+    for (const command of commands) {
+      try {
+        api.evalCommand(command)
+      } catch {
+        /* 诊断模式:单条失败也继续,保留部分构造 */
+      }
+    }
+    return api.getXML()
+  })
+  queue = task.catch(() => undefined)
+  return task
 }
 
 /** 串行执行构造命令,避免多个图解共用隐藏 applet 时互相污染。 */

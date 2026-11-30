@@ -289,3 +289,71 @@ describe('diagramFromGeoGebra3DXml:平面 / 球 / 多边形', () => {
     expect(spec.shapes[0].kind).toBe('point')
   })
 })
+
+describe('diagramFromGeoGebra3DXml:Cylinder / Cone(quadriclimited)', () => {
+  // 真实 XML:quadriclimited 元素**不带几何**,几何在两个输入点 + 半径字面量上。
+  const quadric = (label: string): string =>
+    `<element type="quadriclimited" label="${label}">`
+    + '<eqnStyle style="implicit"/></element>'
+
+  it('轴对齐圆柱:中心/半径/高/轴都从 command 推出', () => {
+    const spec = diagramFromGeoGebra3DXml(wrap(
+      point3d('A', '0', '0', '0') + point3d('B', '0', '0', '2')
+      + command('Cylinder', ['A', 'B', '1'], ['c', 'd', 'e', 'a'])
+      + quadric('c'),
+    ))!
+    const shape = spec.shapes.find((item) => item.kind === 'cylinder')!
+    expect(shape).toMatchObject({ x: 0, y: 0, z: 1, r: 1, height: 2 })
+    expect(shape.axis).toEqual([0, 0, 1])
+  })
+
+  it('斜圆柱:轴是单位方向,高是两点距离', () => {
+    const spec = diagramFromGeoGebra3DXml(wrap(
+      point3d('A', '0', '0', '0') + point3d('B', '1', '1', '1')
+      + command('Cylinder', ['A', 'B', '0.5'], ['c', 'd', 'e', 'a'])
+      + quadric('c'),
+    ))!
+    const shape = spec.shapes.find((item) => item.kind === 'cylinder')!
+    expect(shape.r).toBeCloseTo(0.5, 6)
+    expect(shape.height as number).toBeCloseTo(Math.sqrt(3), 6)
+    const axis = shape.axis as number[]
+    expect(Math.hypot(axis[0], axis[1], axis[2])).toBeCloseTo(1, 6)
+    expect(axis[0]).toBeCloseTo(1 / Math.sqrt(3), 6)
+  })
+
+  it('圆锥:顶点是第一个输入点,轴从底面指向顶点', () => {
+    // 实测(平面切圆锥读 A2=-r²):Cone(A,B,r) 顶点=A,底面圆心=B。
+    const spec = diagramFromGeoGebra3DXml(wrap(
+      point3d('A', '0', '0', '0') + point3d('B', '0', '0', '3')
+      + command('Cone', ['A', 'B', '2'], ['c', 'd', 'a'])
+      + quadric('c'),
+    ))!
+    const shape = spec.shapes.find((item) => item.kind === 'cone')!
+    expect(shape).toMatchObject({ x: 0, y: 0, z: 1.5, r: 2, height: 3 })
+    expect(shape.axis).toEqual([0, 0, -1])
+  })
+
+  it('退化与不支持的 quadric 一律跳过(不猜几何)', () => {
+    const degenerate = diagramFromGeoGebra3DXml(wrap(
+      point3d('A', '1', '1', '1') + point3d('B', '1', '1', '1')
+      + command('Cylinder', ['A', 'B', '1'], ['c'])
+      + quadric('c'),
+    ))
+    expect(degenerate?.shapes.some((item) => item.kind === 'cylinder')).toBeFalsy()
+    const other = diagramFromGeoGebra3DXml(wrap(
+      point3d('A', '0', '0', '0') + point3d('B', '1', '0', '0')
+      + command('Hyperbola', ['A', 'B', '1'], ['c'])
+      + quadric('c'),
+    ))
+    // 不支持的 quadric 被跳过;两点仍然是合法形状。
+    expect(other?.shapes.some(
+      (item) => item.kind === 'cylinder' || item.kind === 'cone')).toBeFalsy()
+    const badRadius = diagramFromGeoGebra3DXml(wrap(
+      point3d('A', '0', '0', '0') + point3d('B', '0', '0', '2')
+      + command('Cylinder', ['A', 'B', '0'], ['c'])
+      + quadric('c'),
+    ))
+    expect(badRadius?.shapes.some((item) => item.kind === 'cylinder')).toBeFalsy()
+  })
+})
+

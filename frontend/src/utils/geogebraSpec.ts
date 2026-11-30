@@ -350,8 +350,9 @@ function functionBody(expression: string): string {
 function pointLabel(label: string): string {
   const text = label.trim()
   if (!/^[A-Za-z][A-Za-z0-9_']{0,5}$/.test(text)) return ''
-  if (['x', 'y', 'z', 'f', 'g'].includes(text.toLowerCase()) && text.length === 1) {
-    return text.toLowerCase() === 'g' ? text : ''
+  // 只屏蔽坐标轴/函数的小写单字母;GeoGebra 标签区分大小写,X 是合法点名。
+  if (['x', 'y', 'z', 'f', 'g'].includes(text) && text.length === 1) {
+    return text === 'g' ? text : ''
   }
   return text
 }
@@ -382,6 +383,15 @@ function shapeBounds(shapes: DiagramShape[]): Bounds | null {
       const r = Math.abs(Number(shape.r) || 0)
       add(Number(shape.x) - r, Number(shape.y) - r)
       add(Number(shape.x) + r, Number(shape.y) + r)
+    } else if (shape.kind === 'ellipse') {
+      // 旋转椭圆的包围盒:半宽 = |(rx·cosθ, ry·sinθ)|,半高 = |(rx·sinθ, ry·cosθ)|
+      const rx = Math.abs(Number(shape.rx) || 0)
+      const ry = Math.abs(Number(shape.ry) || 0)
+      const rotation = Number(shape.rotation) || 0
+      const halfW = Math.hypot(rx * Math.cos(rotation), ry * Math.sin(rotation))
+      const halfH = Math.hypot(rx * Math.sin(rotation), ry * Math.cos(rotation))
+      add(Number(shape.x) - halfW, Number(shape.y) - halfH)
+      add(Number(shape.x) + halfW, Number(shape.y) + halfH)
     } else if (['segment', 'line', 'vector'].includes(shape.kind)) {
       const from = Array.isArray(shape.from) ? shape.from : []
       const to = Array.isArray(shape.to) ? shape.to : []
@@ -541,8 +551,12 @@ export function diagramFromGeoGebraXml(xml: string): DiagramSpec | null {
     if (element.attrs.type !== 'point' || !label) continue
     const coords = findBlocks(element.body, 'coords')[0]
     if (!coords) continue
+    // 2D point 的 XML 是齐次坐标 (x:y:z);交点/中点常出现 z≠1。
+    // 必须除以 z 再比较,否则 (1,1,2) 会被当成 (1,1) 与端点重合而遭去重。
+    const factor = Number(coords.attrs.z)
+    const scale = Number.isFinite(factor) && Math.abs(factor) > EPS ? factor : 1
     const point = finitePoint(
-      Number(coords.attrs.x), Number(coords.attrs.y),
+      Number(coords.attrs.x) / scale, Number(coords.attrs.y) / scale,
     )
     if (point) pointMap.set(label, point)
   }
@@ -681,6 +695,21 @@ export function diagramFromGeoGebraXml(xml: string): DiagramSpec | null {
           ],
           label: pointLabel(label),
         })
+        continue
+      }
+      if (!start && coords) {
+        // 自由向量(PerpendicularVector(l) 等):XML 里根本没有起点元素,GeoGebra 把它画在原点,
+        // coords 直接就是方向向量 —— 注意向量的 z=0,不能按点的齐次坐标去归一。
+        // 有 startPoint 却解析不出来时**不画**:起点未知,不能凭空放到原点。
+        const vx = Number(coords.attrs.x)
+        const vy = Number(coords.attrs.y)
+        if (Number.isFinite(vx) && Number.isFinite(vy)
+          && (vx !== 0 || vy !== 0)) {
+          addShape(shapes, {
+            kind: 'vector', from: [0, 0], to: [vx, vy],
+            label: pointLabel(label),
+          })
+        }
       }
       continue
     }
@@ -694,17 +723,41 @@ export function diagramFromGeoGebraXml(xml: string): DiagramSpec | null {
       const a4 = Number(matrix.attrs.A4)
       const a5 = Number(matrix.attrs.A5)
       if (![a0, a1, a2, a3, a4, a5].every(Number.isFinite)) continue
-      if (Math.abs(a3) > 1e-6 || Math.abs(a0 - a1) > 1e-6 || Math.abs(a0) < EPS) {
+      // 圆锥曲线按对称矩阵上半给出:f = A0x² + 2A3xy + A1y² + 2A4x + 2A5y + A2。
+      // 中心解 ∇f=0;把中心平移到原点后是 A0u²+2A3uv+A1v²+K,椭圆要求 K<0 且二次型正定。
+      const det = a0 * a1 - a3 * a3
+      if (Math.abs(det) < EPS) continue  // 退化(两条平行线 / 抛物):det=0
+      const centerX = (a3 * a5 - a1 * a4) / det
+      const centerY = (a3 * a4 - a0 * a5) / det
+      if (!Number.isFinite(centerX) || !Number.isFinite(centerY)) continue
+      const level = a0 * centerX * centerX + 2 * a3 * centerX * centerY
+        + a1 * centerY * centerY + 2 * a4 * centerX + 2 * a5 * centerY + a2
+      if (!Number.isFinite(level) || level > -EPS) continue  // 不是椭圆(空集/点)
+      // 主轴方向:θ = ½·atan2(2A3, A0-A1);在该方向的半轴与垂直方向各算一次。
+      const theta = 0.5 * Math.atan2(2 * a3, a0 - a1)
+      const cosT = Math.cos(theta)
+      const sinT = Math.sin(theta)
+      const alongTheta = a0 * cosT * cosT + 2 * a3 * cosT * sinT + a1 * sinT * sinT
+      const alongPerp = a0 * sinT * sinT - 2 * a3 * cosT * sinT + a1 * cosT * cosT
+      if (alongTheta <= EPS || alongPerp <= EPS) continue  // 双曲型:特征值异号
+      const rTheta = Math.sqrt(-level / alongTheta)
+      const rPerp = Math.sqrt(-level / alongPerp)
+      const radii = [rTheta, rPerp]
+      if (!radii.every((value) => Number.isFinite(value)
+        && value > EPS && value <= 1e4)) continue
+      const circleLike = Math.abs(rTheta - rPerp) <= 1e-6 * Math.max(rTheta, rPerp)
+      if (circleLike) {
+        addShape(shapes, { kind: 'circle', x: centerX, y: centerY, r: rTheta })
         continue
       }
-      const centerX = -a4 / a0
-      const centerY = -a5 / a1
-      const radiusSq = centerX * centerX + centerY * centerY - a2 / a0
-      if (radiusSq <= EPS) continue
-      const radius = Math.sqrt(radiusSq)
-      if (!Number.isFinite(radius) || radius > 1e4) continue
+      // 让 rx 落在长轴上:短轴方向 + π/2 等价,rx≥ry 更好读也更好断言。
+      const majorAlongTheta = rTheta >= rPerp
+      const rx = majorAlongTheta ? rTheta : rPerp
+      const ry = majorAlongTheta ? rPerp : rTheta
+      let rotation = majorAlongTheta ? theta : theta + Math.PI / 2
+      rotation = ((rotation % Math.PI) + Math.PI) % Math.PI
       addShape(shapes, {
-        kind: 'circle', x: centerX, y: centerY, r: radius,
+        kind: 'ellipse', x: centerX, y: centerY, rx, ry, rotation,
       })
       continue
     }
@@ -721,11 +774,27 @@ export function diagramFromGeoGebraXml(xml: string): DiagramSpec | null {
     }
   }
 
-  const bounds = shapeBounds(shapes) || (
-    pendingLines.length || pendingTangents.length
-      ? { minX: -5, minY: -5, maxX: 5, maxY: 5 }
-      : null
-  )
+  // 视口只由"已落地的形状"决定:如果图里只有一个点(或退化成一条线),
+  // 直线会被裁到零长度而整条消失——"求两直线交点"就只剩一个孤零零的点。
+  // 这时按该点的量级补一个方形视口,保证直线能画出来。
+  const rawBounds = shapeBounds(shapes)
+  const hasLines = pendingLines.length > 0 || pendingTangents.length > 0
+  const flat = rawBounds !== null && (
+    rawBounds.maxX - rawBounds.minX < 1e-9
+    || rawBounds.maxY - rawBounds.minY < 1e-9)
+  let bounds = rawBounds
+  if (hasLines && (rawBounds === null || flat)) {
+    if (rawBounds === null) {
+      bounds = { minX: -5, minY: -5, maxX: 5, maxY: 5 }
+    } else {
+      const scale = Math.max(1, Math.abs(rawBounds.minX), Math.abs(rawBounds.maxX),
+        Math.abs(rawBounds.minY), Math.abs(rawBounds.maxY))
+      const pad = scale * 0.5
+      const cx = (rawBounds.minX + rawBounds.maxX) / 2
+      const cy = (rawBounds.minY + rawBounds.maxY) / 2
+      bounds = { minX: cx - pad, minY: cy - pad, maxX: cx + pad, maxY: cy + pad }
+    }
+  }
   if (!bounds) return null
   for (const pending of pendingLines) {
     const endpoints = lineEndpoints(pending.a, pending.b, pending.c, bounds)

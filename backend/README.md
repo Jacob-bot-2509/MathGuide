@@ -89,7 +89,7 @@ backend/
     documents.py  # 知识文档加载与切片(markdown + frontmatter)
     index.py      # 检索索引:关键词 + bigram + 向量混合打分(闲聊噪声门限)
     embed.py      # Embedding 客户端(懒加载配置,批量 ≤10,失败自动降级)
-    llm.py        # LLM 客户端(双平台四角色,按需路由 + 跨平台容灾)
+    llm.py        # LLM 客户端(多平台角色,按需路由 + 多级跨平台容灾)
     route.py      # 问题路由:研究型提问分流(简单应答 vs 深度搜索)
     research/     # 深度搜索:arXiv / zbMATH / Semantic Scholar / OpenAlex / StackExchange
                   # + LLM 查询改写 + 按源构造检索串 + 去重打分 + LLM 精排 + 双层缓存
@@ -234,6 +234,7 @@ MG_ZHIPU_API_KEY=xxx                # 智谱开放平台(GLM 系列)
 # MG_ROLE_DEEP=deepseek:deepseek-chat
 MG_ROLE_MAIN=aliyun:qwen3.8-flash   # 主力:日常问答 / 改写 / 复核 / 摘要
 MG_ROLE_BACKUP=zhipu:glm-5.2        # 备胎:主力失败自动切换(异平台容灾)
+# MG_ROLE_BACKUP2=deepseek:deepseek-chat  # 第三家(可选):主备同时限流/欠费时接管
 MG_ROLE_DEEP=aliyun:qwen3.8-max     # 深答:证明 / 竞赛 / 研究综合
 MG_ROLE_LONG=aliyun:qwen-long       # 长文:教材 / 长文档(单章 20 万字级)
 ```

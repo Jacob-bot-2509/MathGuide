@@ -28,10 +28,13 @@
 | 编号 | 设备 | 型号 | 系统 | 浏览器 | 访问方式 | 测试日期 | 状态 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | D1 | REDMI Pad 2 Pro | REDMI Pad 2 Pro | Android 16 | 浏览器 20.6.1061104 | 校园网(与电脑同一网络) | 2026-11-22 | 证书/访问已通,待功能复测 |
-| D2 | Jacapo-25 iPad Air | iPad Air 11-inch (M3) / A3266 | iPadOS 26.6.2 | Safari(随 iPadOS 26.6.2) | 局域网 HTTPS | 2026-11-21 起 | 待复测 |
-| D3 | HONOR 500 Pro | MEP-AN00 | Android 16 | 百度 15.84.0.10 | 校园网(与电脑同一网络) | 2026-11-21 起 | 待复测 |
+| D2 | Jacapo-25 iPad Air | iPad Air 11-inch (M3) / A3266 | 27.2.1（用户 2026-11-30 提供） | Safari | 局域网 HTTPS / Tailscale | 2026-11-21 起 | 待复测 |
+| D3 | HONOR 500 Pro | MEP-AN00 | 17（用户 2026-11-30 提供） | 百度 15.84.0.10 | 校园网 / Tailscale | 2026-11-21 起 | 待复测 |
 
 矩阵字段已补齐。D1 浏览器名称就是“浏览器”，版本 `20.6.1061104`;D1/D3 均通过校园网与电脑连接同一网络访问。
+D2/D3 系统版本是用户 2026-11-30 口述值（iPad Air 27.2.1、HONOR 17），浏览器版本仍待补。
+2026-11-30 接入 Tailscale：电脑 `100.83.78.113`，HONOR `100.123.149.80` 在线；iPad 尚未加入 tailnet。
+Tailscale Serve 地址 `https://jacapo.tail5b4e8c.ts.net/`（仅 tailnet 内）。
 
 ## 2. 修补记录
 

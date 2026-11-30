@@ -32,6 +32,25 @@ def main() -> None:
     columns[3].metric("调用次数", summary["usage_calls"])
     columns[4].metric("回复字数", summary["usage_chars"])
 
+    st.subheader("图解健康")
+    health = dashboard_data.diagram_health()
+    diagram_columns = st.columns(5)
+    diagram_columns[0].metric("图解事件", health["events"])
+    diagram_columns[1].metric("规划失败", health["planFailures"])
+    diagram_columns[2].metric("兜底出图", health["fallbacks"])
+    diagram_columns[3].metric("平均规划耗时", f"{health['avgPlanMs']} ms")
+    diagram_columns[4].metric("形状点数", health["points"])
+    gate = health["gate"]
+    if gate is None:
+        st.caption("未配置 MG_DIAGRAM_METRICS_FILE / MG_DIAGRAM_GATE_JSON,"
+                   "本区只显示零值;配置后重启看板即可看到累计数据。")
+    else:
+        st.caption(
+            f"最近门禁 {gate['generated'] or '未知时间'}:"
+            f" {gate['cases']} 题,硬伤 {gate['hardTotal']},"
+            f"失败项 {gate['failures']},基线回归 {gate['regressions']},"
+            f"抖动 {gate['flakes']}。")
+
     left, right = st.columns(2)
     with left:
         st.subheader("模型角色分布")

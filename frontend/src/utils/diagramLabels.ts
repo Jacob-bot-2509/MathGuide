@@ -691,6 +691,26 @@ export function shapeObstacleRects(shapes: DiagramShape[], pad = 2): Rect[] {
           h: 4,
         })
       }
+    } else if (kind === 'ellipse') {
+      const cx = Number(shape.x) || 0
+      const cy = Number(shape.y) || 0
+      const rx = Math.abs(Number(shape.rx) || 1)
+      const ry = Math.abs(Number(shape.ry) || 1)
+      // SVG 纵轴向下翻转后,数学逆时针角 rotation 对应 SVG 旋转 -rotation
+      const svgRot = -(Number(shape.rotation) || 0)
+      const cosR = Math.cos(svgRot)
+      const sinR = Math.sin(svgRot)
+      for (let index = 0; index < 24; index += 1) {
+        const angle = (Math.PI * 2 * index) / 24
+        const ex = rx * Math.cos(angle)
+        const ey = ry * Math.sin(angle)
+        out.push({
+          x: cx + ex * cosR - ey * sinR - 2,
+          y: cy + ex * sinR + ey * cosR - 2,
+          w: 4,
+          h: 4,
+        })
+      }
     } else if (['segment', 'line', 'vector', 'axis'].includes(kind)) {
       const from = Array.isArray(shape.from) ? shape.from : [0, 0]
       const to = Array.isArray(shape.to) ? shape.to : [0, 0]
@@ -699,6 +719,31 @@ export function shapeObstacleRects(shapes: DiagramShape[], pad = 2): Rect[] {
         [Number(to[0]) || 0, Number(to[1]) || 0],
         out,
       )
+    } else if (Array.isArray(shape.segments) && shape.segments.length > 0) {
+      // 多段/隐式曲线按独立线段避让,避免跨渐近线或跨等值线分支拉出假障碍线。
+      const totalPts = shape.segments.reduce(
+        (sum: number, seg: unknown) => sum + (Array.isArray(seg) ? seg.length : 0),
+        0,
+      )
+      const segStep = Math.max(1, Math.floor(totalPts / 320))
+      let cursor = 0
+      for (const rawSeg of shape.segments) {
+        if (!Array.isArray(rawSeg)) continue
+        const segPts = rawSeg.filter((point): point is number[] => (
+          Array.isArray(point) && point.length >= 2
+        ))
+        for (let i = 0; i + 1 < segPts.length; i += 1) {
+          if (cursor % segStep === 0 || segPts.length === 2) {
+            sampleLine(
+              [Number(segPts[i][0]) || 0, Number(segPts[i][1]) || 0],
+              [Number(segPts[i + 1][0]) || 0, Number(segPts[i + 1][1]) || 0],
+              out,
+              8,
+            )
+          }
+          cursor += 1
+        }
+      }
     } else if (Array.isArray(shape.points)) {
       const points = shape.points
         .filter((point): point is number[] => (
@@ -760,6 +805,14 @@ export function figureRectOfShapes(shapes: DiagramShape[]): Rect | null {
       const r = Math.abs(Number(shape.r) || Number(shape.radius) || 3)
       add(Number(shape.x) - r, Number(shape.y) - r)
       add(Number(shape.x) + r, Number(shape.y) + r)
+    } else if (shape.kind === 'ellipse') {
+      const rx = Math.abs(Number(shape.rx) || 1)
+      const ry = Math.abs(Number(shape.ry) || 1)
+      const rot = -(Number(shape.rotation) || 0)
+      const hw = Math.hypot(rx * Math.cos(rot), ry * Math.sin(rot))
+      const hh = Math.hypot(rx * Math.sin(rot), ry * Math.cos(rot))
+      add(Number(shape.x) - hw, Number(shape.y) - hh)
+      add(Number(shape.x) + hw, Number(shape.y) + hh)
     } else if (['segment', 'line', 'vector', 'axis'].includes(shape.kind)) {
       const from = Array.isArray(shape.from) ? shape.from : []
       const to = Array.isArray(shape.to) ? shape.to : []

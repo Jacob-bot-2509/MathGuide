@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 3D 静态图解:Three.js 场景,可旋转/缩放,不自动播放动画。 */
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { DiagramShape, DiagramSpec } from '@/utils/diagramSpec'
 import { mathToThree, surfaceIndices, surfacePositions } from '@/utils/diagram3d'
 import { shapeMesh } from '@/utils/meshBinary'
@@ -54,6 +54,21 @@ function triple(value: unknown): [number, number, number] {
 /** 数学坐标 (x, y, z) → Three.js (x, z, -y),z 轴朝上且保持右手系。 */
 function vec3(value: unknown, THREE: typeof import('three')): import('three').Vector3 {
   return new THREE.Vector3(...mathToThree(triple(value)))
+}
+
+  /** 圆柱/圆锥按 axis 定向:three.js 的轴固定是 +Y,方向要用与 vec3 相同的坐标变换。
+   *  没有 axis 时保持原样(后端下发的圆柱一直是轴对称的,行为不变)。*/
+function orientByAxis(
+  mesh: import('three').Mesh,
+  shape: DiagramShape,
+  THREE: typeof import('three'),
+): void {
+  if (!Array.isArray(shape.axis) || shape.axis.length < 3) return
+  const axis = vec3(shape.axis, THREE)
+  if (axis.lengthSq() < 1e-12) return
+  mesh.quaternion.setFromUnitVectors(
+    new THREE.Vector3(0, 1, 0), axis.normalize(),
+  )
 }
 
 function points(value: unknown): Array<[number, number, number]> {
@@ -169,9 +184,9 @@ function shapeColor(shape: DiagramShape, kind: string): number {
   const label = String(shape.label || '')
   // 投影区域单独用洋红,和蓝色曲面、紫色平面、黄色点区分开
   if (/(^D\b|投影|projection|圆盘|disk)/i.test(label)) return 0xff4dd2
-  if (/梯度|∇|gradient/i.test(label)) return 0xff8a3d
+  if (/姊害|鈭噟gradient/i.test(label)) return 0xff8a3d
   if (/方向|direction|^e|^u|l\b/i.test(label)) return 0x67e8a5
-  if (/路径|path|轨迹/i.test(label)) return 0xffd166
+  if (/璺緞|path|杞ㄨ抗/i.test(label)) return 0xffd166
   if (kind === 'surface' || kind === 'parametric_surface'
     || kind === 'implicit_surface') return 0x3aa8d8
   if (kind === 'point') return 0xffd166
@@ -194,30 +209,47 @@ function sceneUnit(shapes: DiagramShape[]): number {
   for (const shape of shapes) {
     if (shape.kind === 'implicit_surface') {
       const mesh = shapeMesh(shape)
-      if (mesh) {
-        for (let index = 0; index + 2 < mesh.positions.length; index += 3) {
-          span = Math.max(span, Math.abs(mesh.positions[index]),
-            Math.abs(mesh.positions[index + 1]),
-            Math.abs(mesh.positions[index + 2]))
+      if (mesh && mesh.positions.length >= 3) {
+        let minX = mesh.positions[0]
+        let maxX = minX
+        let minY = mesh.positions[1]
+        let maxY = minY
+        let minZ = mesh.positions[2]
+        let maxZ = minZ
+        for (let index = 3; index + 2 < mesh.positions.length; index += 3) {
+          const px = mesh.positions[index]
+          const py = mesh.positions[index + 1]
+          const pz = mesh.positions[index + 2]
+          if (px < minX) minX = px
+          if (px > maxX) maxX = px
+          if (py < minY) minY = py
+          if (py > maxY) maxY = py
+          if (pz < minZ) minZ = pz
+          if (pz > maxZ) maxZ = pz
         }
+        span = Math.max(span, maxX - minX, maxY - minY, maxZ - minZ)
       }
       continue
     }
     if ((shape.kind === 'surface' || shape.kind === 'parametric_surface')
-      && Array.isArray(shape.points)) {
-      const xs: number[] = []
-      const ys: number[] = []
-      const zs: number[] = []
-      for (const item of shape.points) {
-        const point = triple(item)
-        xs.push(point[0]); ys.push(point[1]); zs.push(point[2])
+      && Array.isArray(shape.points) && shape.points.length) {
+      const first = triple(shape.points[0])
+      let minX = first[0]
+      let maxX = minX
+      let minY = first[1]
+      let maxY = minY
+      let minZ = first[2]
+      let maxZ = minZ
+      for (let i = 1; i < shape.points.length; i += 1) {
+        const point = triple(shape.points[i])
+        if (point[0] < minX) minX = point[0]
+        if (point[0] > maxX) maxX = point[0]
+        if (point[1] < minY) minY = point[1]
+        if (point[1] > maxY) maxY = point[1]
+        if (point[2] < minZ) minZ = point[2]
+        if (point[2] > maxZ) maxZ = point[2]
       }
-      if (xs.length) {
-        span = Math.max(span,
-          Math.max(...xs) - Math.min(...xs),
-          Math.max(...ys) - Math.min(...ys),
-          Math.max(...zs) - Math.min(...zs))
-      }
+      span = Math.max(span, maxX - minX, maxY - minY, maxZ - minZ)
     }
   }
   return Math.max(0.08, span / 28)
@@ -446,11 +478,13 @@ function addShape(
   } else if (kind === 'cone') {
     const mesh = new THREE.Mesh(new THREE.ConeGeometry(num(shape.r) || 0.8, num(shape.height) || 1.6, 24), material)
     mesh.position.copy(vec3([x, y, z], THREE))
+    orientByAxis(mesh, shape, THREE)
     root.add(mesh)
   } else if (kind === 'cylinder') {
     const mesh = new THREE.Mesh(new THREE.CylinderGeometry(
       num(shape.r) || 0.7, num(shape.r) || 0.7, num(shape.height) || 1.5, 24), material)
     mesh.position.copy(vec3([x, y, z], THREE))
+    orientByAxis(mesh, shape, THREE)
     root.add(mesh)
   } else if (kind === 'plane') {
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(
@@ -911,11 +945,13 @@ function dispose(): void {
     scene.traverse((obj) => {
       const item = obj as import('three').Mesh
       item.geometry?.dispose?.()
-      const material = item.material as import('three').Material | undefined
-      if (material) {
+      const rawMat = item.material as
+        import('three').Material | import('three').Material[] | undefined
+      const materials = Array.isArray(rawMat) ? rawMat : (rawMat ? [rawMat] : [])
+      for (const material of materials) {
         const mapped = material as import('three').MeshStandardMaterial
-        mapped.map?.dispose()
-        material.dispose()
+        mapped.map?.dispose?.()
+        material.dispose?.()
       }
     })
     scene.clear()
@@ -927,6 +963,18 @@ function dispose(): void {
   renderer = null
   camera = null
 }
+
+watch(() => props.focused, (focused) => {
+  void nextTick(() => {
+    if (disposed || !renderer || !camera || !host.value) return
+    const w = Math.max(1, host.value.clientWidth)
+    const h = Math.max(focused ? 1 : 340, host.value.clientHeight)
+    camera.aspect = w / h
+    camera.updateProjectionMatrix()
+    renderer.setSize(w, h)
+    applyCameraFit(Boolean(focused))
+  })
+})
 
 onMounted(() => { void boot() })
 onBeforeUnmount(dispose)

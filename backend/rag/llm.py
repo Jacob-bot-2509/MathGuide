@@ -4,12 +4,14 @@ LLM 客户端(OpenAI 兼容流式,多平台 + 多角色 + 容灾切换)。
 配置(backend/.env.local,由 config.load_env 装载;见 .env.local.example):
     平台:MG_ALIYUN_BASE_URL/API_KEY、MG_ZHIPU_BASE_URL/API_KEY、
           MG_DEEPSEEK_API_KEY(可选;base 默认 https://api.deepseek.com/v1)
-    角色:MG_ROLE_MAIN / MG_ROLE_BACKUP / MG_ROLE_DEEP / MG_ROLE_LONG
+    角色:MG_ROLE_MAIN / MG_ROLE_BACKUP / MG_ROLE_BACKUP2(可选) /
+          MG_ROLE_DEEP / MG_ROLE_LONG
           取值 "平台:模型名",如 aliyun:qwen3.8-flash、zhipu:glm-5.2、deepseek:deepseek-chat
 
 角色语义:
     main   日常问答 / 查询改写 / 精排 / 综合(便宜快模型)
     backup 异平台备胎:main 调用失败自动切换(多厂商容灾)
+    backup2 第三家(可选):前两家都失败时接管;未配置自动跳过
     deep   深答路由:证明 / 竞赛 / 复杂综合(强模型)
     long   长文档分析(长上下文模型)
 
@@ -20,7 +22,8 @@ LLM 客户端(OpenAI 兼容流式,多平台 + 多角色 + 容灾切换)。
 证明/竞赛需要),它们的首字上限本来就更宽。
 
 stream_chat(system, user, role='main', fallback=True):
-    fallback=True 时 main 失败自动重试 backup(跨平台),仍失败抛异常由调用方降级。
+    fallback=True 时按 main → backup → backup2 依次尝试(跨平台/第三家),
+    仍失败抛异常由调用方降级。backup2 未配置则自动跳过。
 """
 import json
 import os
@@ -57,6 +60,8 @@ def _roles() -> dict:
     return {
         "main": os.getenv("MG_ROLE_MAIN", "aliyun:qwen3.8-flash"),
         "backup": os.getenv("MG_ROLE_BACKUP", "zhipu:glm-5.2"),
+        # 第三家可选:不配就是空串(resolve 返回 None),不参与容灾链。
+        "backup2": os.getenv("MG_ROLE_BACKUP2", ""),
         "deep": os.getenv("MG_ROLE_DEEP", "aliyun:qwen3.8-max"),
         "long": os.getenv("MG_ROLE_LONG", "aliyun:qwen-long"),
     }
@@ -181,7 +186,7 @@ async def stream_chat(system: str, user: str, role: str = "main",
                       max_tokens: int | None = None,
                       thinking: bool | None = None,
                       temperature: float | None = None) -> AsyncIterator[str]:
-    """流式对话;role 失败且 fallback 时自动切 backup(异平台容灾)。
+    """流式对话;role 失败且 fallback 时按 backup → backup2 依次接管(异平台容灾)。
     history:最近几轮对话 [{role, content}](调用方已校验/截断);
     max_tokens:约束输出长度(短任务转写/复核用,更快收尾);
     thinking:是否允许模型思考。None=按角色默认(main/backup 关,deep/long 开);
@@ -202,23 +207,34 @@ async def stream_chat(system: str, user: str, role: str = "main",
     # 避免主备行为不一致。
     if thinking is None:
         thinking = role in ("deep", "long")
-    emitted = False
     extra = {"thinking": thinking}
     if temperature is not None:
         extra["temperature"] = temperature
-    try:
-        async for delta in _stream_once(*spec, system, user, history, max_tokens, ttft,
-                                        **extra):
-            emitted = True
-            yield delta
-        return
-    except Exception:
-        if not fallback or role == "backup" or emitted:
-            raise
-        backup = resolve("backup")
-        if backup is None:
-            raise
-        log.warning(f"[llm] {role} 调用失败,切换到 backup")
-        async for delta in _stream_once(*backup, system, user, history, max_tokens, ttft,
-                                        **extra):
-            yield delta
+    # 多级容灾:角色自身 → backup → backup2(未配置的自动跳过)。
+    # 同一平台的主备可能一起限流/欠费(实测智谱 429 时整个 backup 失效),
+    # 第三家才有意义;backup2 默认空,不配就不参与。
+    candidates: list[tuple[str, tuple[str, str, str]]] = [(role, spec)]
+    if fallback:
+        for name in ("backup", "backup2"):
+            if name == role:
+                continue
+            alt = resolve(name)
+            if alt is not None:
+                candidates.append((name, alt))
+    emitted = False
+    for index, (name, current) in enumerate(candidates):
+        try:
+            async for delta in _stream_once(*current, system, user, history, max_tokens,
+                                            ttft, **extra):
+                emitted = True
+                yield delta
+            return
+        except Exception as exc:  # noqa: BLE001
+            reason = f"{type(exc).__name__}: {str(exc)[:200]}"
+            # 已经向调用方 yield 过内容后不能再从头重放;最后一个候选失败也只能抛。
+            if emitted or index == len(candidates) - 1:
+                log.warning(f"[llm] {name} 调用失败({reason})")
+                raise
+            log.warning(f"[llm] {name} 调用失败({reason}),"
+                        f"切换到 {candidates[index + 1][0]}")
+    raise RuntimeError("LLM 调用未产生结果")  # pragma: no cover 循环内必返回或抛

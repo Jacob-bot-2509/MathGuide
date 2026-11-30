@@ -14,6 +14,8 @@ import {
   type PlacedLabel,
 } from '@/utils/diagramLabels'
 import { layoutForSpec } from '@/utils/diagramLayout'
+import { recordSimplifyBudget } from '@/utils/simplifyPolyline'
+import { pixelSimplifyBudget, simplifyPolyline } from '@/utils/simplifyPolyline'
 
 const props = withDefaults(defineProps<{ spec: DiagramSpec; collapsible?: boolean }>(), {
   collapsible: false,
@@ -129,10 +131,19 @@ function boundsOfShapes(
     xs.push(note.x); ys.push(note.y)
   }
   if (!xs.length) return { minX: 0, minY: 0, maxX: 400, maxY: 260 }
-  return {
-    minX: Math.min(...xs), minY: Math.min(...ys),
-    maxX: Math.max(...xs), maxY: Math.max(...ys),
+  let minX = xs[0]
+  let maxX = xs[0]
+  let minY = ys[0]
+  let maxY = ys[0]
+  for (let i = 1; i < xs.length; i += 1) {
+    if (xs[i] < minX) minX = xs[i]
+    if (xs[i] > maxX) maxX = xs[i]
   }
+  for (let i = 1; i < ys.length; i += 1) {
+    if (ys[i] < minY) minY = ys[i]
+    if (ys[i] > maxY) maxY = ys[i]
+  }
+  return { minX, minY, maxX, maxY }
 }
 
 const visibleSpec = computed(() => filterCollapsed(props.spec, collapsed.value))
@@ -177,6 +188,8 @@ const shapeGeometry = computed(() => {
     if (typeof shape.y === 'number') out.y = ty(shape.y)
     if (typeof shape.r === 'number') out.r = shape.r * scale
     if (typeof shape.radius === 'number') out.radius = shape.radius * scale
+    if (typeof shape.rx === 'number') out.rx = Math.abs(shape.rx) * scale
+    if (typeof shape.ry === 'number') out.ry = Math.abs(shape.ry) * scale
     for (const key of ['from', 'to']) {
       const mapped = point2(shape[key])
       if (mapped) out[key] = mapped
@@ -319,6 +332,17 @@ const shapeGeometry = computed(() => {
           : point
       ))
     }
+    if (Array.isArray(out.segments)) {
+      out.segments = out.segments.map((segment: unknown) => (
+        Array.isArray(segment)
+          ? segment.map((point) => (
+            Array.isArray(point) && point.length >= 2
+              ? [num(point[0]) + shiftX, num(point[1]) + shiftY]
+              : point
+          ))
+          : segment
+      ))
+    }
     return out
   })
   const shiftedLabels = placed.map((label) => ({
@@ -383,15 +407,35 @@ const plotAxes = computed(() => {
 })
 const hasUnsampledCurve = computed(() =>
   visibleSpec.value.type === 'plot2d'
-  && visibleSpec.value.shapes.some((shape) =>
-    shape.kind === 'curve' && (!Array.isArray(shape.points) || !shape.points.length)))
+  && visibleSpec.value.shapes.some((shape) => (
+    ((shape.kind === 'curve' || shape.kind === 'parametric_curve')
+      && (!Array.isArray(shape.points) || !shape.points.length))
+    || (shape.kind === 'implicit_curve'
+      && (!Array.isArray(shape.segments) || !shape.segments.length)
+      && (!Array.isArray(shape.points) || !shape.points.length))
+  )))
 
 function labelAnchor(shape: DiagramShape): { x: number; y: number } {
   const kind = shape.kind
-  if ((kind === 'curve' || kind === 'polygon')
+  if ((kind === 'curve' || kind === 'parametric_curve'
+    || kind === 'implicit_curve' || kind === 'polygon')
     && Array.isArray(shape.points) && shape.points.length) {
     const [x, y] = pair(shape.points[Math.floor(shape.points.length * 0.62)])
     return { x: x + 4, y: y - 6 }
+  }
+  if (kind === 'ellipse') {
+    const cx = num(shape.x)
+    const cy = num(shape.y)
+    const rx = Math.abs(num(shape.rx, 1))
+    const ry = Math.abs(num(shape.ry, 1))
+    const svgRot = -num(shape.rotation)
+    const t0 = -Math.PI / 4
+    const ex = rx * Math.cos(t0)
+    const ey = ry * Math.sin(t0)
+    return {
+      x: cx + ex * Math.cos(svgRot) - ey * Math.sin(svgRot) + 4,
+      y: cy + ex * Math.sin(svgRot) + ey * Math.cos(svgRot) - 6,
+    }
   }
   if (kind === 'axis') {
     const [x, y] = pair(shape.to)
@@ -449,11 +493,60 @@ function resetView(): void {
   zoom.value = 1
 }
 
+/** 布局未知时的回退阈值(与 round5 的老口径一致:1500 点 + 视口跨度 0.05%)。 */
+const SIMPLIFY_FALLBACK_THRESHOLD = 1500
+
 function curveSegments(shape: DiagramShape): number[][][] {
   const segments = Array.isArray(shape.segments) ? shape.segments as number[][][] : null
-  if (segments && segments.length) return segments
-  const points = Array.isArray(shape.points) ? shape.points as number[][] : null
-  return points && points.length > 1 ? [points] : []
+  const raw = segments && segments.length
+    ? segments
+    : (() => {
+        const points = Array.isArray(shape.points) ? shape.points as number[][] : null
+        return points && points.length > 1 ? [points] : []
+      })()
+  // 渲染前抽稀:预算按**画布像素**算(见 pixelSimplifyBudget)——小画布多抽、大画布保细节。
+  // 布局未知(首帧/SSR/测试)时回退到"视口跨度 0.05% + 1500 点"这套老口径。
+  const span = Math.max(worldWidth.value, worldHeight.value)
+  const budget = pixelSimplifyBudget({
+    ...pixelMetrics(),
+    fallbackThreshold: SIMPLIFY_FALLBACK_THRESHOLD,
+    fallbackEpsilon: span * 0.0005,
+  })
+  return raw.map((segment) => {
+    recordSimplifyBudget(budget)
+    return simplifyPolyline(segment, budget.epsilon, budget.threshold)
+  })
+}
+
+/** 画布像素度量:每个数据单位多少像素 + 视口对角线像素长度。
+ *  一次渲染只读一次布局(按 view 变化缓存),避免每个形状都触发重排。
+ *  **只缓存有效测量**:首帧(元素还没进 DOM)测到 0 时不缓存,下一帧重测,
+ *  否则会永久退回固定阈值——那样像素自适应等于没接。 */
+let pixelMetricsCache: {
+  key: string
+  value: { pxPerUnit: number; pixelLength: number }
+} | null = null
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('resize', () => { pixelMetricsCache = null })
+}
+
+function pixelMetrics(): { pxPerUnit: number; pixelLength: number } {
+  const key = `${view.value.w}|${view.value.h}`
+  if (pixelMetricsCache?.key === key) return pixelMetricsCache.value
+  const rect = svgEl.value?.getBoundingClientRect()
+  const pxPerUnit = rect && rect.width > 0 && rect.height > 0
+    ? ((rect.width / Math.max(1e-9, view.value.w))
+       + (rect.height / Math.max(1e-9, view.value.h))) / 2
+    : 0
+  const value = {
+    pxPerUnit,
+    pixelLength: pxPerUnit > 0
+      ? Math.hypot(view.value.w, view.value.h) * pxPerUnit
+      : 0,
+  }
+  if (pxPerUnit > 0) pixelMetricsCache = { key, value }
+  return value
 }
 
 function hasChildren(id: string): boolean {
@@ -662,7 +755,7 @@ resetView()
             :cx="num(shape.x)" :cy="num(shape.y)"
             :rx="Math.abs(num(shape.rx, 1))"
             :ry="Math.abs(num(shape.ry, 1))"
-            :transform="`rotate(${(num(shape.rotation) * 180) / Math.PI} ${num(shape.x)} ${num(shape.y)})`"
+            :transform="`rotate(${(-num(shape.rotation) * 180) / Math.PI} ${num(shape.x)} ${num(shape.y)})`"
             class="diagram-shape-line"
           />
           <circle

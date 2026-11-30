@@ -227,35 +227,57 @@ function createSessionStore(workspace: Workspace): SessionStore {
 
   /** 一次完整的序列化 + 写盘;成功/配额失败都更新 lastPersistOk */
   function writeSessionsNow(): boolean {
+    const data: Persisted = {
+      sessions: state.sessions.map((s) => ({
+        id: s.id,
+        cat: s.cat,
+        pointId: s.pointId,
+        origin: s.origin,
+        messages: s.messages
+          .filter((m) => m && typeof m === 'object')
+          .map((m) => ({
+            id: m.id, role: m.role, content: m.content, cmd: m.cmd,
+            attachment: m.attachment, chitchat: m.chitchat,
+            nav: m.nav, navGuideFor: m.navGuideFor,
+            interrupted: m.interrupted, research: m.research,
+            stopped: m.stopped, clarify: m.clarify,
+            diagrams: m.diagrams, intuition: m.intuition,
+            paperImport: m.paperImport,
+          }))
+          .slice(-120),
+      })),
+      activeId: state.activeId,
+      msgId: state.msgId,
+      sessionId: state.sessionId,
+    }
     try {
-      const data: Persisted = {
-        sessions: state.sessions.map((s) => ({
-          id: s.id,
-          cat: s.cat,
-          pointId: s.pointId,
-          origin: s.origin,
-          messages: s.messages
-            .filter((m) => m && typeof m === 'object')
-            .map((m) => ({
-              id: m.id, role: m.role, content: m.content, cmd: m.cmd,
-              attachment: m.attachment, chitchat: m.chitchat,
-              nav: m.nav, navGuideFor: m.navGuideFor,
-              interrupted: m.interrupted, research: m.research,
-              stopped: m.stopped, clarify: m.clarify,
-              diagrams: m.diagrams, intuition: m.intuition,
-              paperImport: m.paperImport,
-            }))
-            .slice(-120),
-        })),
-        activeId: state.activeId,
-        msgId: state.msgId,
-        sessionId: state.sessionId,
-      }
       localStorage.setItem(storageKey, JSON.stringify(data))
       lastPersistOk = true
       return true
     } catch {
-      // 配额失败时保留上一次完整存档,不写半截数据;下次 flush 再重试。
+      // 高分辨率 3D 网格单张可达 1~4 MB,容易触发浏览器 localStorage 5 MB 配额上限;
+      // 从最旧消息起**折半**剥离落盘副本的图解(内存会话仍完整保留),保证文字对话不丢档。
+      // 折半而不是逐条:每次 setItem 都要整份 stringify,逐条重试最坏 O(n) 次(数秒主线程),
+      // 折半只需 ~log₂n 次。
+      const diagramSlots: Array<{ diagrams?: DiagramBlock[] }> = []
+      for (const session of data.sessions) {
+        for (const msg of session.messages) {
+          if (msg.diagrams?.length) diagramSlots.push(msg)
+        }
+      }
+      let pending = diagramSlots.slice()
+      while (pending.length) {
+        const half = pending.slice(0, Math.ceil(pending.length / 2))
+        for (const slot of half) slot.diagrams = undefined
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(data))
+          lastPersistOk = true
+          return true
+        } catch {
+          pending = pending.slice(half.length)  // 还没腾够,继续剥离更旧的一半
+        }
+      }
+      // 连纯文字也写不进时保留上一次完整存档,不写半截数据;下次 flush 再重试。
       if (lastPersistOk) showToast(t('learn.toastStorage'), 5000)
       lastPersistOk = false
       return false

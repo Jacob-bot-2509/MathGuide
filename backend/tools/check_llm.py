@@ -8,7 +8,7 @@
   流式调用看它有没有切到异平台。整个过程只改本进程的环境变量,不动 .env.local。
 
 用法(backend 目录下):
-    python tools/check_llm.py                 # 四个角色各发一句话
+    python tools/check_llm.py                 # 所有已配角色各发一句话
     python tools/check_llm.py --role main     # 只测主力
     python tools/check_llm.py --failover      # 打坏主用,验证 backup 接管
     python tools/check_llm.py --json          # 机器可读(接监控/存档)
@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import config  # noqa: E402  装载 .env.local(与 main.py 同一路径)
 from rag import embed, llm  # noqa: E402
 
-ROLES = ("main", "backup", "deep", "long")
+ROLES = ("main", "backup", "backup2", "deep", "long")
 SYSTEM = "你是连通性探针,只回两个字。"
 USER = "回答两个字:在线"
 MAX_TOKENS = 16

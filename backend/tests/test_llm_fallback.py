@@ -64,6 +64,31 @@ def test_zero_output_primary_falls_back_to_backup(monkeypatch):
     assert out == ["B"]
 
 
+def test_backup_failure_falls_through_to_backup2(monkeypatch):
+    """同平台主备会一起限流:第三家配置后必须能接管。"""
+    monkeypatch.setattr(llm, "resolve", lambda role: {
+        "main": ("base-1", "key-1", "primary"),
+        "backup": ("base-2", "key-2", "backup"),
+        "backup2": ("base-3", "key-3", "third"),
+    }.get(role))
+    calls: list[str] = []
+
+    async def fake(base, key, model, *args, **kwargs):
+        calls.append(model)
+        if model == "third":
+            yield "C"
+            return
+        raise RuntimeError(f"{model} down")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(llm, "_stream_once", fake)
+
+    out = asyncio.run(_collect(
+        llm.stream_chat("system", "user", role="main", fallback=True)))
+    assert out == ["C"]
+    assert calls == ["primary", "backup", "third"]
+
+
 def test_fallback_disabled_propagates(monkeypatch):
     monkeypatch.setattr(llm, "resolve", _resolve)
     monkeypatch.setattr(llm, "_stream_once", _fake_stream(_raises_immediately))

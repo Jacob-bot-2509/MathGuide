@@ -132,6 +132,20 @@ describe('diagramFromGeoGebraXml:点', () => {
     expect(spec.shapes).toEqual([{ kind: 'point', x: 1, y: 2, label: 'A' }])
   })
 
+  it('齐次坐标按 z 归一:交点 (1,1,2) 是 (0.5,0.5)', () => {
+    const xml = wrap(
+      point('A', '0', '0') + point('B', '1', '1')
+      + point('X', '1', '1', '2'),
+    )
+    const shapes = diagramFromGeoGebraXml(xml)!.shapes as
+      Array<{ kind: string; x: number; y: number; label?: string }>
+    const byLabel = Object.fromEntries(
+      shapes.filter((shape) => shape.kind === 'point')
+        .map((shape) => [shape.label, [shape.x, shape.y]]),
+    )
+    expect(byLabel.X).toEqual([0.5, 0.5])
+  })
+
   it('同坐标的重复点只画一个(避免叠字)', () => {
     const spec = diagramFromGeoGebraXml(wrap(point('A', '1', '2') + point('B', '1', '2')))!
     expect(spec.shapes).toHaveLength(1)
@@ -373,16 +387,60 @@ describe('diagramFromGeoGebraXml:圆锥曲线与多边形', () => {
     expect(spec.shapes[0]).toMatchObject({ kind: 'circle', r: 3 })
   })
 
-  it('含 xy 交叉项 / 长短轴不等 / 零半径的矩阵不是圆,直接跳过', () => {
+  it('自由向量(没有起点的 vector 元素)按原点起画', () => {
+    // 真实 XML:PerpendicularVector(l) 产出 type="vector" + coords,但没有 startPoint
+    const spec = diagramFromGeoGebraXml(wrap(
+      '<element type="vector" label="v"><coords x="-2" y="1" z="0"/></element>'))!
+    expect(spec.shapes[0]).toMatchObject({
+      kind: 'vector', from: [0, 0], to: [-2, 1],
+    })
+  })
+
+  it('有起点的 vector 仍按起点平移(不能被自由向量分支抢走)', () => {
+    const spec = diagramFromGeoGebraXml(wrap(
+      '<element type="vector" label="w"><coords x="3" y="4" z="0"/>'
+      + '<startPoint exp="A"/></element>'
+      + '<element type="point" label="A"><coords x="1" y="2" z="1"/></element>'))!
+    expect(spec.shapes[0]).toMatchObject({
+      kind: 'vector', from: [1, 2], to: [4, 6],
+    })
+  })
+
+  it('长短轴不等的圆锥曲线转成 ellipse(不再是跳过)', () => {
+    // x² + 2y² = 4 → 半轴 2(x) 与 √2(y),中心在原点,轴与坐标轴平行
+    const spec = diagramFromGeoGebraXml(wrap(
+      `<element type="conic" label="e">${matrix('1', '2', '-4')}</element>`))!
+    const ellipse = spec.shapes[0]
+    expect(ellipse).toMatchObject({ kind: 'ellipse' })
+    expect(ellipse.rx as number).toBeCloseTo(2, 6)
+    expect(ellipse.ry as number).toBeCloseTo(Math.SQRT2, 6)
+    expect(ellipse.x as number).toBeCloseTo(0, 6)
+    expect(ellipse.y as number).toBeCloseTo(0, 6)
+    expect(Math.abs(Math.sin(2 * (ellipse.rotation as number)))).toBeLessThan(1e-6)
+  })
+
+  it('旋转椭圆:交叉项给出 45° 主轴与正确半轴', () => {
+    // rx=2, ry=1, 主轴 45°:M = [[0.625, -0.375], [-0.375, 0.625]],常数项 -1
+    const spec = diagramFromGeoGebraXml(wrap(
+      `<element type="conic" label="e">${matrix('0.625', '0.625', '-1', '-0.375')}</element>`))!
+    const ellipse = spec.shapes[0]
+    expect(ellipse).toMatchObject({ kind: 'ellipse' })
+    expect(ellipse.rx as number).toBeCloseTo(2, 6)
+    expect(ellipse.ry as number).toBeCloseTo(1, 6)
+    // 主轴 45°(mod π/2):cos(2θ)=0
+    expect(Math.abs(Math.cos(2 * (ellipse.rotation as number)))).toBeLessThan(1e-6)
+  })
+
+  it('退化与双曲型矩阵仍被跳过', () => {
     expect(diagramFromGeoGebraXml(wrap(
-      `<element type="conic" label="c">${matrix('1', '1', '-4', '1')}</element>`,
-    ))).toBeNull()
+      `<element type="conic" label="c">${matrix('1', '1', '-4', '1')}</element>`)))
+      .toBeNull()  // (x+y)²=4:两条平行线,det=0
     expect(diagramFromGeoGebraXml(wrap(
-      `<element type="conic" label="c">${matrix('1', '2', '-4')}</element>`,
-    ))).toBeNull()
+      `<element type="conic" label="c">${matrix('1', '1', '0')}</element>`)))
+      .toBeNull()  // 半径 0
     expect(diagramFromGeoGebraXml(wrap(
-      `<element type="conic" label="c">${matrix('1', '1', '0')}</element>`,
-    ))).toBeNull()
+      `<element type="conic" label="c">${matrix('1', '-1', '-4')}</element>`)))
+      .toBeNull()  // x²-y²=4:双曲型
   })
 
   it('半径超过 1e4 的圆视为异常输入(画出来会撑爆视口)', () => {

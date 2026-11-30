@@ -46,7 +46,7 @@
 - 椭圆用 `ellipse + rx/ry/rotation` 表达，切线按参数 `(rx cos t, ry sin t)` 计算；3D 椭圆用 `normal` 指定平面；
 - 3D 圆/椭圆用 `normal` 指定所在平面，切向 = 平面内垂直于半径的方向；只有没有法向时才默认水平；
 - 参数曲面用 `parametric_surface + xexpr/yexpr/zexpr`，按 u/v 网格采样；不再硬塞成 `z=f(x,y)`；参数曲面法向用相邻网格的 `r_u × r_v`，切平面同步；带 `fieldexpr` 时标量场梯度投到切平面；
-- 隐式曲面用 `implicit_surface + expr + 6 元 domain`，marching tetrahedra 生成网格并去重顶点；网格用 Float32/Uint32 + base64 传输；触屏设备在超过 9 万索引时降级点云；法向用 ∇F，起点用牛顿步投回 F=0；分辨率默认 24、最高 76；
+- 隐式曲面用 `implicit_surface + expr + 6 元 domain`，marching tetrahedra 生成网格并去重顶点；网格用 Float32/Uint32 + base64 传输；触屏设备在超过 9 万索引时降级点云；法向用 ∇F，起点用牛顿步投回 F=0；分辨率默认 40，请求上限 76，按 30k 顶点预算实际封顶约 50；
 - 2D 隐式曲线用 `implicit_curve + expr + 4 元 domain`，marching squares 生成线段；切向垂直于 ∇F；
 - 3D 隐式交线用 `implicit_curve3d + expr + expr2 + 6 元 domain`：先求 F=0 网格，再用 G 的零点切出交线；
 - 参数曲线用 `parametric_curve + xexpr/yexpr(+zexpr) + domain + samples`，2D/3D 通用；
@@ -54,7 +54,7 @@
 - 表达式先归一化：`y=`/`f(x)=` 前缀、LaTeX `\frac`/`\sqrt`/三角函数、Unicode ²³、隐式乘法 `2x`；
 - 幂运算只限制指数大小与结果量级，不再把 `e^x` 在 x>8 误判为非法；
 - 陡峭切线按纵向跨度 15% 截短，竖直切线单独处理，避免把主体曲线压扁；
-- 曲线采样 1600 点（可到 3000）；曲面网格最高 101×101；隐式曲面分辨率最高 76（Uint16 索引时体积更小）；单条回答图解预算 4 MB / 30000 点，切线缩短到跨度的 4%，降低放大后的折线误差；
+- 曲线采样默认 2400 点（上限 6000）；参数曲线默认 480（上限 4800）；曲面网格最高 101×101；隐式曲面默认 res 40，请求上限 76 但按 30k 顶点预算实际封顶约 50；单条回答图解预算 4 MB / 30000 点，切线缩短到跨度的 4%，降低放大后的折线误差；
 - 曲面梯度与切平面法向量由表达式数值求导重算；
 - 3D 坐标统一 `(x,y,z) → (x,z,-y)`，保持右手系；曲面顶点、点、线、向量共用同一映射（曲面不能单独用 `(x,z,y)` 镜像）；
 - 3D 曲面三角形按逆时针 `(a,b,c)/(b,d,c)` 生成，法向朝数学 +z；

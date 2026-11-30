@@ -2,6 +2,7 @@
 
 import type { DiagramSpec } from '@/utils/diagramSpec'
 import { diagramFromGeoGebra3DXml } from '@/utils/geogebra3dSpec'
+import { sanitizeGeoGebraCommands } from './geogebraWhitelist'
 
 interface GgbApi {
   evalCommand(command: string): boolean
@@ -24,8 +25,7 @@ declare global {
   }
 }
 
-const SCRIPT_URL = (import.meta.env.VITE_GEOGEBRA_BASE as string | undefined)
-  || 'https://www.geogebra.org/apps/deployggb.js'
+const DEFAULT_SCRIPT_URL = 'https://www.geogebra.org/apps/deployggb.js'
 const HOST_ID = 'mg-ggb3d-kernel-host'
 const SCRIPT_TIMEOUT = 20000
 const APPLET_TIMEOUT = 30000
@@ -34,12 +34,18 @@ function ggbCtor(): GgbAppletCtor | null {
   return (window as unknown as { GGBApplet?: GgbAppletCtor }).GGBApplet || null
 }
 
+function scriptUrl(): string {
+  return (window as unknown as { __MG_GGB_URL?: string }).__MG_GGB_URL
+    || (import.meta.env.VITE_GEOGEBRA_BASE as string | undefined)
+    || DEFAULT_SCRIPT_URL
+}
+
 function loadScript(): Promise<void> {
   if (ggbCtor()) return Promise.resolve()
   if (window.__mgGgb3dLoader) return window.__mgGgb3dLoader
   window.__mgGgb3dLoader = new Promise((resolve, reject) => {
     const script = document.createElement('script')
-    script.src = SCRIPT_URL
+    script.src = scriptUrl()
     script.async = true
     const timer = window.setTimeout(() => reject(new Error('geogebra script timeout')),
       SCRIPT_TIMEOUT)
@@ -139,11 +145,12 @@ function resetConstruction(api: GgbApi): void {
 }
 
 async function runConversion(commands: string[]): Promise<DiagramSpec | null> {
-  if (!commands.length) return null
+  const safe = sanitizeGeoGebraCommands(commands, '3d')
+  if (!safe.length) return null
   const api = await ensureKernel()
   resetConstruction(api)
   let ok = 0
-  for (const command of commands) {
+  for (const command of safe) {
     try {
       if (api.evalCommand(command)) ok += 1
     } catch {

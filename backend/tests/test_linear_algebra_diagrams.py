@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import linear_algebra as la
 import research_diagrams as rd
@@ -196,6 +197,25 @@ def test_orthogonal_complement_in_three_dimensions():
     assert diagram is not None
     labels = " ".join(str(shape.get("label", "")) for shape in diagram["shapes"])
     assert "S" in labels and "S⊥" in labels
+    # xy 平面的正交补是 z 轴:dim 1,而且必须真的画出来(不是只剩原点)。
+    assert any(note["text"] == "dim S = 2, dim S⊥ = 1"
+               for note in diagram["annotations"])
+    complement = [shape for shape in diagram["shapes"]
+                  if shape.get("label") == "S⊥"]
+    assert complement and complement[0]["kind"] != "point"
+
+    # z 轴的正交补是 xy 平面:dim 2。
+    diagram = _build({
+        "visual": "inner_product", "operation": "orthogonal_complement",
+        "domain": "real", "ambient": 3,
+        "subspace": {
+            "dimension": 1, "kind": "linear", "offset": [0, 0, 0],
+            "basis": [[0, 0, 1]],
+        },
+    })
+    assert diagram is not None
+    assert any(note["text"] == "dim S = 1, dim S⊥ = 2"
+               for note in diagram["annotations"])
 
 
 def test_gram_schmidt_builds_orthogonal_vectors():
@@ -295,6 +315,32 @@ def test_unitary_complex_plane_keeps_circle_and_vectors():
     assert any(shape["kind"] == "curve" for shape in diagram["shapes"])
     assert any(shape.get("label") == "Uz" for shape in diagram["shapes"])
     assert diagram["linear"]["projection"]["kind"] == "complex_to_real"
+
+
+def test_unitary_c2_diagram_is_json_serializable():
+    """复矩阵必须以 [实部, 虚部] 存储;否则 SSE 图帧会被 json.dumps 吞掉。"""
+    diagram = _build({
+        "visual": "unitary", "domain": "complex", "ambient": 2,
+        "matrix": [[[0, 0], [-1, 0]], [[1, 0], [0, 0]]],
+        "projection": {"kind": "r4_to_2d", "note": "C² 实四维投影"},
+    })
+    assert diagram is not None
+    json.dumps(diagram, ensure_ascii=False, allow_nan=False)
+    assert diagram["linear"]["matrix"] == [
+        [[0.0, 0.0], [-1.0, 0.0]],
+        [[1.0, 0.0], [0.0, 0.0]],
+    ]
+    assert diagram["linear"]["vector"] == [[1.0, 0.0], [0.0, 0.0]]
+    assert rd.diagram_event(diagram, "r1", "a1", 0).startswith("data: ")
+
+    # 模型把实元素写成标量时也要能归一成 [实部, 虚部],而不是整张图失败。
+    mixed = _build({
+        "visual": "unitary", "domain": "complex", "ambient": 2,
+        "matrix": [[0, [1, 0]], [1, 0]],
+        "projection": {"kind": "r4_to_3d", "note": "C² 实四维投影"},
+    })
+    assert mixed is not None
+    json.dumps(mixed, ensure_ascii=False, allow_nan=False)
 
 
 def test_unitary_rotation_arc_is_labelled_and_has_no_lambda_axes():
@@ -519,6 +565,27 @@ def test_looks_linear_and_plan_linear(monkeypatch):
     diagram = asyncio.run(la.plan_linear("R^3 的二维子空间", "解释"))
     assert diagram is not None
     assert diagram["linear"]["subspace"]["dimension"] == 2
+
+
+def test_plan_linear_retries_once_after_invalid_output(monkeypatch):
+    calls = {"n": 0}
+
+    async def fake_stream(system, user, role="main", **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            yield "not json"
+        else:
+            yield (
+                '{"visual":"subspace","domain":"real","ambient":3,'
+                '"subspace":{"dimension":2,"kind":"linear","offset":[0,0,0],'
+                '"basis":[[1,0,0],[0,1,0]],"label":"span(e1,e2)"}}'
+            )
+
+    monkeypatch.setattr(la.llm, "is_configured", lambda role="main", **k: True)
+    monkeypatch.setattr(la.llm, "stream_chat", fake_stream)
+    diagram = asyncio.run(la.plan_linear("R^3 的二维子空间", "解释"))
+    assert calls["n"] == 2
+    assert diagram is not None
 
 
 def test_plan_diagram_auto_prefers_linear(monkeypatch):
